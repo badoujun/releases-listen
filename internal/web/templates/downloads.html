@@ -1,0 +1,61 @@
+{{define "content"}}
+<div class="panel-head">
+  <h1>下载记录</h1>
+  <button class="btn" type="button" onclick="location.reload()">刷新</button>
+</div>
+
+<form method="get" action="/downloads" class="row-form">
+  <select name="repo">
+    <option value="">全部仓库</option>
+    {{range .Repos}}<option value="{{.ID}}" {{if eq .ID $.FilterRepo}}selected{{end}}>{{.Owner}}/{{.Name}}</option>{{end}}
+  </select>
+  <select name="status">
+    <option value="">全部状态</option>
+    {{range .Statuses}}<option value="{{.}}" {{if eq . $.FilterStatus}}selected{{end}}>{{statusText .}}</option>{{end}}
+  </select>
+  <button class="btn" type="submit">筛选</button>
+</form>
+
+{{if .Downloads}}
+<table class="downloads">
+  <thead><tr><th>ID</th><th>仓库</th><th>版本</th><th>资产</th><th>大小</th><th>进度</th><th>状态</th><th>时间</th><th></th></tr></thead>
+  <tbody>
+  {{range .Downloads}}
+    <tr data-download="{{.ID}}" data-size="{{.Size}}">
+      <td class="mono">{{.ID}}</td>
+      <td><a href="/repos/{{.RepoID}}">{{.Owner}}/{{.Name}}</a></td>
+      <td><code>{{.Tag}}</code></td>
+      <td class="asset">{{.AssetName}}</td>
+      <td>{{humanBytes .Size}}</td>
+      <td class="prog">
+        <div class="bar"><span data-bar="{{.ID}}" style="width: {{pct .Bytes .Size}}%"></span></div>
+        <small data-bytes="{{.ID}}">{{humanBytes .Bytes}} / {{humanBytes .Size}}</small>
+      </td>
+      <td>
+        <span class="badge {{statusClass .Status}}" data-status="{{.ID}}">{{statusText .Status}}</span>
+        {{if .Error}}<div class="sub err-text" title="{{.Error}}">{{trim .Error 50}}</div>{{end}}
+      </td>
+      <td title="{{localTime .CreatedAt}}">{{timeAgo .CreatedAt}}</td>
+      <td class="actions">
+        {{if or (eq .Status "queued") (eq .Status "downloading") (eq .Status "verifying")}}
+          <button class="btn small" data-pause="{{.ID}}">暂停</button>
+        {{end}}
+        {{if or (eq .Status "paused") (eq .Status "failed") (eq .Status "available")}}
+          <button class="btn small" data-start="{{.ID}}">{{if eq .Status "paused"}}继续{{else if eq .Status "failed"}}重试{{else}}下载{{end}}</button>
+        {{end}}
+        {{if eq .Status "done"}}<button class="btn small" data-reveal="{{.ID}}">打开目录</button>{{end}}
+        <button class="btn small danger" data-delete="{{.ID}}">删除</button>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<div class="pager">
+  {{if .HasPrev}}<a class="btn" href="{{.PrevURL}}">上一页</a>{{end}}
+  <span>第 {{.Page}} / {{.Pages}} 页，共 {{.Total}} 条</span>
+  {{if .HasNext}}<a class="btn" href="{{.NextURL}}">下一页</a>{{end}}
+</div>
+{{else}}
+<p class="empty">没有匹配的下载记录。</p>
+{{end}}
+{{end}}

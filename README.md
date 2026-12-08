@@ -1,0 +1,130 @@
+# releases-listen
+
+定期查询指定 GitHub 仓库的最新 Release，按 glob 规则挑出 Windows / Linux amd64 资产并下载。
+单二进制（Go + 内嵌 Web UI + SQLite），只在本机运行。
+
+## 功能
+
+- 每个仓库配置若干条 glob 规则，例如 `OpenIDEA_*_x64-setup.exe`、`omp-*.AppImage`
+- 每 6 小时（可改）检查 `/releases/latest`，只认稳定版（自动排除 prerelease/draft）
+- 按 `(tag, asset, sha256 digest)` 判重；orca 这类文件名不带版本、重传资产的仓库也不会漏
+- 下载支持断点续传、暂停/继续、删除；暂停和重启只补缺失分片
+- **国内加速**：内置 20 条下载线路池（gh-proxy.com、ghfast.top 等），256 KB 探速后选最快线路
+- **多线程分片**：大文件按 Range 切片，多线路并发下载；线路报错、20 秒无数据或单分片超时后自动换线，已完成分片不重下
+- **API 多通道**：直连超时自动切换 `gh-proxy.org` / `gh-proxy.com` / `ghproxy.net`
+- 代理（http/https/socks5）与自定义加速线路可叠加
+- sha256 校验、原子改名、失败重试 3 次
+- 只保留最新：成功后清理同规则旧文件；新版本缺少某平台资产时保留该平台最后一个可用包
+- Web UI：仓库/规则管理、真实资产列表对照、下载进度、暂停/删除、API 调用记录、设置
+- 日志输出到 stderr（systemd 下进 journald）
+
+## 快速开始
+
+```bash
+CGO_ENABLED=0 go build -trimpath -o releases-listen ./cmd/releases-listen
+./releases-listen serve
+# 浏览器打开 http://127.0.0.1:8787
+```
+
+首次运行创建 `~/.local/share/releases-listen/app.db`，下载目录默认
+`~/Downloads/releases-listen/<owner>__<repo>/`。
+
+添加仓库后立即检查一次；默认自动下载当前最新版，可在仓库详情里关闭。
+
+## 示例规则
+
+| 仓库 | Windows | Linux |
+| --- | --- | --- |
+| `l0ng-ai/openidea` | `OpenIDEA_*_x64-setup.exe` | `OpenIDEA_*_amd64.AppImage` |
+| `nornzach/oh-my-pi-gui` | `omp-*-setup.exe` | `omp-*.AppImage` |
+| `stablyai/orca` | `orca-windows-setup.exe` | `orca-linux.AppImage` |
+
+glob 匹配完整文件名、区分大小写，`*` 不跨 `/`。每条规则必须**恰好命中一个**资产：
+0 个标记“等待资产”（发版后资产可能尚未上传），多于 1 个报错且不下载，避免选错包。
+
+规则可在 Web UI 的“最新发布”面板里对照真实资产名填写。
+
+## 判定与下载
+
+1. 调用 `/repos/{owner}/{repo}/releases/latest`（直连失败自动走国内反代）。
+2. 用规则匹配 `assets[].name`。
+3. 对每个命中资产计算稳定 digest（`sha256:<hex>`），与历史记录比较：
+   - 已完成且文件存在、大小一致 → 跳过
+   - 新 digest / 文件丢失 → 入队
+4. 下载到 `<下载目录>/<owner>__<repo>/<资产名>`。
+5. 完成后按规则清理旧版本文件。
+
+### 加速与分片
+
+- 开启“自动加速”后，大于 1 MB 的文件下载前会对线路池各拉取 256 KB 测速（5 分钟缓存），按实测速度排序。
+- ≥ 8 MB 的文件按 2 MB（小文件按线程数缩小）切片，`分片线程数`（默认 6）决定并发连接数；
+  多线路按测速结果轮流分配，某条线路出错/卡住 20 秒自动换下一条，已完成分片保留。
+- `.part` + `.part.json` 记录完成分片；暂停、重启、换线都只补缺失区间。
+- 关闭自动加速时只使用直连和自定义线路，不参与内置线路池（代理仍然生效）。
+- 实测线路会变，设置页的“自定义加速线路”可填自己的 Cloudflare Worker 等前缀，每行一个，
+  会拼在原始 `https://github.com/...` 链接前。
+
+## 代理 / 镜像
+
+设置页支持：
+
+- **代理 URL**：`http://127.0.0.1:7890`、`socks5://127.0.0.1:7890`，同时作用于 API 和下载。
+  未填写时回退环境变量 `HTTPS_PROXY`。
+- **自定义加速线路**：每行一个 `https://前缀/`。自动加速开启时与内置线路池一起测速；关闭时仍会使用自定义线路。
+- **API 地址**：默认 `https://api.github.com`；自定义后不再使用内置 API 反代。
+- **API 多通道自动加速**：直连、gh-proxy.org、gh-proxy.com、ghproxy.net 错峰并发，先成功者胜出，
+  并记住成功通道供后续使用。
+- **Token**（可选）：公共仓库匿名限额 60 次/小时，本工具 3 个仓库按 6 小时轮询远低于限额；
+  填 token 可提升到 5000 次/小时。**填了 Token 时 API 只走直连/自定义 API 地址，不会把 Token
+  发给第三方反代**。
+
+设置页的“测试 GitHub 连接”会请求 `/rate_limit` 并显示通道、耗时和余量。
+
+## 暂停、继续、删除
+
+- 下载中/排队中可暂停：立即断开在飞连接，保留 `.part` 和已完成分片，状态变为“已暂停”。
+- 继续：从缺失分片或单连接断点继续，不会重下已完成部分。
+- 删除：停止任务并删除记录、最终文件、`.part`、`.part.json`（不可恢复）。
+- 程序退出时进行中的任务回到队列，下次启动自动续传；已暂停的任务保持暂停。
+- 失败任务不会自动反复重试；在下载记录页点“重试”重新入队（断点续传）。
+
+## 常驻运行（systemd user）
+
+```bash
+install -Dm755 releases-listen ~/.local/bin/releases-listen
+install -Dm644 deploy/releases-listen.service ~/.config/systemd/user/releases-listen.service
+systemctl --user daemon-reload
+systemctl --user enable --now releases-listen
+journalctl --user -u releases-listen -f
+```
+
+## 一次性检查 / cron
+
+```bash
+releases-listen check                 # 检查所有启用仓库，等待下载完成
+releases-listen check --repo owner/repo
+```
+
+`check` 结束前会等待队列清空，适合 systemd timer 或 cron。与 `serve` 二选一即可。
+
+## 致谢
+
+线路池、测速选线与多线路分片思路参考
+[ziyuanhuishequ/release-downloader](https://github.com/ziyuanhuishequ/release-downloader)（Apache-2.0）。
+
+## 数据与备份
+
+- 数据库：`~/.local/share/releases-listen/app.db`（`--data-dir` 可改）
+- 资产文件：设置里的下载目录
+- 调用记录保留 30 天、最多 5000 条
+- 删除仓库不会删除磁盘上的已下载文件
+
+## 开发
+
+```bash
+go test ./...
+go vet ./...
+```
+
+测试使用 `httptest` 假 GitHub、假资产服务器和多线路镜像，覆盖规则唯一命中、Range 续传、
+分片多线路下载、分片断点恢复、暂停/继续、删除、digest 失败、旧版本清理、API 换线与 Token 不外泄。

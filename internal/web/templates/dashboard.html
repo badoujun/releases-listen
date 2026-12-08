@@ -1,0 +1,55 @@
+{{define "content"}}
+<section class="stats">
+  <div class="stat"><span class="num" data-sum="repos">{{.Summary.Repos}}</span><span class="lbl">仓库</span></div>
+  <div class="stat"><span class="num" data-sum="downloading">{{.Summary.Downloading}}</span><span class="lbl">下载中</span></div>
+  <div class="stat"><span class="num" data-sum="queued">{{.Summary.Queued}}</span><span class="lbl">排队</span></div>
+  <div class="stat"><span class="num" data-sum="paused">{{.Summary.Paused}}</span><span class="lbl">已暂停</span></div>
+  <div class="stat"><span class="num" data-sum="available">{{.Summary.Available}}</span><span class="lbl">待下载</span></div>
+  <div class="stat"><span class="num" data-sum="failed">{{.Summary.Failed}}</span><span class="lbl">失败</span></div>
+  <div class="stat"><span class="num" data-sum="done">{{.Summary.Done}}</span><span class="lbl">已完成</span></div>
+</section>
+
+<section class="panel">
+  <h2>添加仓库</h2>
+  <form method="post" action="/repos" class="row-form">
+    <input name="repo" placeholder="owner/repo 或 https://github.com/owner/repo" required>
+    <button class="btn primary" type="submit">添加</button>
+  </form>
+  <p class="hint">添加后立即检查一次；默认自动下载匹配的最新稳定版。当前每 {{.Interval}}检查一次。</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>仓库</h2>
+    <a class="btn" href="/downloads">全部下载</a>
+  </div>
+  {{if .Repos}}
+  <table>
+    <thead><tr><th>仓库</th><th>最新版本</th><th>规则</th><th>最近检查</th><th>状态</th><th></th></tr></thead>
+    <tbody>
+    {{range .Repos}}
+      <tr>
+        <td>
+          <a href="/repos/{{.Repo.ID}}">{{.Repo.Owner}}/{{.Repo.Name}}</a>
+          {{if not .Repo.Enabled}}<span class="badge muted">已停用</span>{{end}}
+        </td>
+        <td>{{if .Repo.LastTag}}<code>{{.Repo.LastTag}}</code>{{else}}—{{end}}</td>
+        <td>{{.RuleCount}}</td>
+        <td title="{{localTime .Repo.LastCheckedAt}}">{{timeAgo .Repo.LastCheckedAt}}</td>
+        <td>
+          <span class="badge {{statusClass .Repo.LastCheckStatus}}">{{statusText .Repo.LastCheckStatus}}</span>
+          {{if .Repo.LastError}}<div class="sub err-text" title="{{.Repo.LastError}}">{{trim .Repo.LastError 60}}</div>{{end}}
+        </td>
+        <td class="actions">
+          <button class="btn small" data-check="{{.Repo.ID}}">检查</button>
+          <a class="btn small" href="/repos/{{.Repo.ID}}">详情</a>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="empty">还没有仓库。添加一个 GitHub 仓库开始。</p>
+  {{end}}
+</section>
+{{end}}

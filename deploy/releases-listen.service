@@ -1,0 +1,15 @@
+[Unit]
+Description=releases-listen GitHub release watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/releases-listen serve --listen 127.0.0.1:8787
+Restart=on-failure
+RestartSec=5
+# 如需环境变量代理（也可直接在 Web UI 设置里填写）：
+# Environment=HTTPS_PROXY=http://127.0.0.1:7890
+
+[Install]
+WantedBy=default.target

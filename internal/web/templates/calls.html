@@ -1,0 +1,47 @@
+{{define "content"}}
+<div class="panel-head">
+  <h1>调用记录</h1>
+  <span class="hint">保留最近 30 天、最多 5000 条</span>
+</div>
+
+<form method="get" action="/calls" class="row-form">
+  <select name="repo">
+    <option value="">全部仓库</option>
+    {{range .Repos}}<option value="{{.ID}}" {{if eq .ID $.FilterRepo}}selected{{end}}>{{.Owner}}/{{.Name}}</option>{{end}}
+  </select>
+  <button class="btn" type="submit">筛选</button>
+</form>
+
+{{if .Calls}}
+<table>
+  <thead><tr><th>时间</th><th>仓库</th><th>通道</th><th>状态</th><th>耗时</th><th>限额余量</th><th>URL</th></tr></thead>
+  <tbody>
+  {{range .Calls}}
+    <tr>
+      <td title="{{localTime .CreatedAt}}">{{timeAgo .CreatedAt}}</td>
+      <td>
+        {{if .RepoID}}<a href="/repos/{{.RepoID}}">{{.Owner}}/{{.Name}}</a>{{else}}<span class="muted">连接测试</span>{{end}}
+      </td>
+      <td>{{if .Channel}}<span class="badge muted">{{.Channel}}</span>{{else}}—{{end}}</td>
+      <td>
+        {{if eq .Status 200}}<span class="badge ok">200</span>
+        {{else if eq .Status 0}}<span class="badge bad">失败</span>
+        {{else}}<span class="badge bad">{{.Status}}</span>{{end}}
+        {{if .Error}}<div class="sub err-text" title="{{.Error}}">{{trim .Error 80}}</div>{{end}}
+      </td>
+      <td>{{.DurationMS}} ms</td>
+      <td>{{if ge .RateRemaining 0}}{{.RateRemaining}}{{else}}—{{end}}</td>
+      <td class="url" title="{{.URL}}">{{trim .URL 90}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<div class="pager">
+  {{if .HasPrev}}<a class="btn" href="{{.PrevURL}}">上一页</a>{{end}}
+  <span>第 {{.Page}} / {{.Pages}} 页，共 {{.Total}} 条</span>
+  {{if .HasNext}}<a class="btn" href="{{.NextURL}}">下一页</a>{{end}}
+</div>
+{{else}}
+<p class="empty">还没有调用记录。</p>
+{{end}}
+{{end}}

@@ -1,0 +1,43 @@
+{{define "content"}}
+<h1>设置</h1>
+
+<form method="post" action="/settings" class="panel form-grid">
+  <label>检查间隔（分钟）
+    <input type="number" name="interval_minutes" value="{{.IntervalMinutes}}" min="1" required>
+  </label>
+  <label>并发下载数
+    <input type="number" name="concurrency" value="{{.Settings.Concurrency}}" min="1" max="8" required>
+  </label>
+  <label>分片线程数（2 以上启用多线程分片）
+    <input type="number" name="threads" value="{{.Settings.Threads}}" min="1" max="16" required>
+  </label>
+  <label class="check wide"><input type="checkbox" name="accel_enabled" {{if .Settings.AccelEnabled}}checked{{end}}> 自动加速（20 条线路池，测速后多线程分片下载）</label>
+  <label class="check wide"><input type="checkbox" name="api_accel" {{if .Settings.APIAccel}}checked{{end}}> GitHub API 多通道自动加速（直连失败时切换到国内反代）</label>
+  <label class="wide">下载目录
+    <input type="text" name="download_dir" value="{{.Settings.DownloadDir}}">
+  </label>
+  <label class="wide">代理 URL
+    <input type="text" name="proxy_url" value="{{.Settings.ProxyURL}}" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7890">
+  </label>
+  <label class="wide">自定义加速线路（每行一个前缀，会拼在原始 GitHub 链接前）
+    <textarea name="custom_routes" rows="3" placeholder="https://your-worker.example.com/">{{.Settings.CustomRoutes}}</textarea>
+  </label>
+  <label class="wide">GitHub API 地址
+    <input type="text" name="api_base" value="{{.Settings.APIBase}}">
+  </label>
+  <label class="wide">GitHub Token（可选，提高限额）
+    <input type="password" name="token" value="{{.Settings.Token}}" autocomplete="off">
+  </label>
+  <div class="form-actions wide">
+    <button class="btn primary" type="submit">保存</button>
+    <button class="btn" type="button" id="test-connection">测试 GitHub 连接</button>
+    <span id="test-result" class="hint"></span>
+  </div>
+</form>
+
+<p class="hint">
+  代理未填写时使用环境变量 <code>HTTPS_PROXY</code>，对 API 和下载都生效。
+  自动加速会先对线路池各拉取 256 KB 测速，再按速度选择线路做多线程分片；暂停/重启只补缺失分片。
+  填了 Token 时 API 只走直连（避免把 Token 发给第三方反代），Token 只需公共仓库读取权限。
+</p>
+{{end}}

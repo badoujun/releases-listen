@@ -1,0 +1,30 @@
+{{define "layout"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · releases-listen</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="/">releases<span class="dot">·</span>listen</a>
+    <nav>
+      <a href="/" class="{{if eq .Nav "dashboard"}}active{{end}}">概览</a>
+      <a href="/downloads" class="{{if eq .Nav "downloads"}}active{{end}}">下载</a>
+      <a href="/calls" class="{{if eq .Nav "calls"}}active{{end}}">调用</a>
+      <a href="/settings" class="{{if eq .Nav "settings"}}active{{end}}">设置</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  {{if .Flash}}<div class="alert ok">{{.Flash}}</div>{{end}}
+  {{if .Error}}<div class="alert err">{{.Error}}</div>{{end}}
+  {{template "content" .}}
+</main>
+<footer class="wrap foot">releases-listen · 仅本机访问</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>{{end}}

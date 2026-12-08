@@ -1,0 +1,98 @@
+{{define "content"}}
+<p><a href="/">← 返回概览</a></p>
+
+<div class="panel-head">
+  <h1>{{.Repo.Owner}}/{{.Repo.Name}}</h1>
+  <div class="actions">
+    <button class="btn" data-check="{{.Repo.ID}}">立即检查</button>
+    <a class="btn" href="https://github.com/{{.Repo.Owner}}/{{.Repo.Name}}/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
+  </div>
+</div>
+
+{{if .Repo.LastError}}<div class="alert err">{{.Repo.LastError}}</div>{{end}}
+
+<section class="panel">
+  <h2>仓库设置</h2>
+  <form method="post" action="/repos/{{.Repo.ID}}/update" class="row-form">
+    <label class="check"><input type="checkbox" name="enabled" {{if .Repo.Enabled}}checked{{end}}> 启用定时检查</label>
+    <label class="check"><input type="checkbox" name="auto_download" {{if .Repo.AutoDownload}}checked{{end}}> 自动下载匹配的新版本</label>
+    <button class="btn primary" type="submit">保存</button>
+  </form>
+  <div class="meta-row">
+    <span>最近检查：{{localTime .Repo.LastCheckedAt}}</span>
+    <span>最新 tag：{{if .Repo.LastTag}}<code>{{.Repo.LastTag}}</code>{{else}}—{{end}}</span>
+  </div>
+  <form method="post" action="/repos/{{.Repo.ID}}/delete" data-confirm="删除仓库及其规则和下载记录？磁盘上的文件会保留。">
+    <button class="btn danger small" type="submit">删除仓库</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>资产规则</h2>
+    <span class="hint">glob 匹配完整资产文件名，区分大小写，必须恰好命中 1 个资产</span>
+  </div>
+  {{if .Rules}}
+  <table>
+    <thead><tr><th>名称</th><th>平台</th><th>glob</th><th></th></tr></thead>
+    <tbody>
+    {{range .Rules}}
+      <tr>
+        <td>{{if .Label}}{{.Label}}{{else}}—{{end}}</td>
+        <td>{{if .Platform}}{{.Platform}}{{else}}—{{end}}</td>
+        <td><code>{{.Pattern}}</code></td>
+        <td class="actions">
+          <form method="post" action="/rules/{{.ID}}/delete" data-confirm="删除该规则？">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="empty">还没有规则，至少添加一条。</p>
+  {{end}}
+  <form method="post" action="/repos/{{.Repo.ID}}/rules" class="row-form wrap-form">
+    <input name="label" placeholder="名称（如 Windows）">
+    <select name="platform">
+      <option value="windows">Windows</option>
+      <option value="linux">Linux</option>
+      <option value="other">其他</option>
+    </select>
+    <input id="rule-pattern" name="pattern" placeholder="glob，如 omp-*-setup.exe" required>
+    <button class="btn primary" type="submit">添加规则</button>
+  </form>
+  <p class="hint">示例：<code>OpenIDEA_*_x64-setup.exe</code>、<code>omp-*.AppImage</code>。点击下方资产可把文件名填入模式。</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>最新发布</h2>
+    <button class="btn" id="load-release" data-repo="{{.Repo.ID}}">加载资产列表</button>
+  </div>
+  <div id="release-box"><p class="hint">从 GitHub 拉取最新 release 的资产，用来核对规则。</p></div>
+</section>
+
+<section class="panel">
+  <h2>最近下载</h2>
+  {{if .Recent}}
+  <table>
+    <thead><tr><th>版本</th><th>资产</th><th>大小</th><th>状态</th><th>时间</th></tr></thead>
+    <tbody>
+    {{range .Recent}}
+      <tr>
+        <td><code>{{.Tag}}</code></td>
+        <td class="asset">{{.AssetName}}</td>
+        <td>{{humanBytes .Size}}</td>
+        <td><span class="badge {{statusClass .Status}}">{{statusText .Status}}</span></td>
+        <td title="{{localTime .CreatedAt}}">{{timeAgo .CreatedAt}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="empty">还没有下载记录。</p>
+  {{end}}
+</section>
+{{end}}

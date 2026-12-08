@@ -1,0 +1,6 @@
+/releases-listen
+/downloads/
+*.db
+*.db-wal
+*.db-shm
+/data/
