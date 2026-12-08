@@ -43,6 +43,9 @@
         <td class="actions">
           <button class="btn small" data-check="{{.Repo.ID}}">检查</button>
           <a class="btn small" href="/repos/{{.Repo.ID}}">详情</a>
+          <form method="post" action="/repos/{{.Repo.ID}}/delete" data-confirm="删除仓库及其规则和下载记录？磁盘上的文件会保留。">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
         </td>
       </tr>
     {{end}}

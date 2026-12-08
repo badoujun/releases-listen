@@ -51,6 +51,105 @@
     return node;
   }
 
+  let releaseAssets = null;
+  let releaseMeta = null;
+  const ASSET_FILTER_KEY = 'releases-listen.assetFilters';
+
+  function assetFilterInputs() {
+    return Array.from(document.querySelectorAll('#asset-filters input[data-ext]'));
+  }
+
+  function hiddenAssetSuffixes() {
+    return assetFilterInputs()
+      .filter((input) => input.checked)
+      .map((input) => input.dataset.ext.toLowerCase());
+  }
+
+  function loadAssetFilters() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(ASSET_FILTER_KEY) || '{}'); } catch (_) { /* ignore */ }
+    assetFilterInputs().forEach((input) => {
+      if (typeof saved[input.dataset.ext] === 'boolean') input.checked = saved[input.dataset.ext];
+    });
+  }
+
+  function saveAssetFilters() {
+    const state = {};
+    assetFilterInputs().forEach((input) => { state[input.dataset.ext] = input.checked; });
+    try { localStorage.setItem(ASSET_FILTER_KEY, JSON.stringify(state)); } catch (_) { /* ignore */ }
+  }
+
+  function renderRelease() {
+    const box = document.getElementById('release-box');
+    if (!box || !releaseMeta) return;
+    const suffixes = hiddenAssetSuffixes();
+    const assets = releaseAssets || [];
+    const visible = assets.filter((asset) => {
+      const name = asset.name.toLowerCase();
+      return !suffixes.some((suffix) => name.endsWith(suffix));
+    });
+
+    const frag = document.createDocumentFragment();
+    const head = el('p', 'hint');
+    head.textContent = `最新版本 ${releaseMeta.tag}` +
+      (releaseMeta.published ? ` · 发布于 ${releaseMeta.published}` : '') +
+      ` · 共 ${assets.length} 个资产` +
+      (visible.length !== assets.length ? `，已隐藏 ${assets.length - visible.length} 个` : '');
+    frag.appendChild(head);
+
+    if (!visible.length) {
+      frag.appendChild(el('p', 'empty', assets.length ? '当前过滤条件下没有资产。' : '该版本没有资产。'));
+      box.replaceChildren(frag);
+      return;
+    }
+
+    const table = el('table');
+    table.innerHTML = '<thead><tr><th>资产</th><th>大小</th><th>sha256</th><th>命中规则</th><th></th></tr></thead>';
+    const tbody = el('tbody');
+    for (const asset of visible) {
+      const tr = el('tr');
+
+      const nameTd = el('td', 'asset');
+      nameTd.appendChild(el('code', null, asset.name));
+      tr.appendChild(nameTd);
+
+      tr.appendChild(el('td', null, fmtBytes(asset.size)));
+
+      const digest = asset.digest ? asset.digest.replace('sha256:', '') : '';
+      tr.appendChild(el('td', 'mono', digest ? digest.slice(0, 12) + '…' : '—'));
+
+      const matchTd = el('td');
+      if (asset.matched && asset.matched.length) {
+        for (const label of asset.matched) {
+          matchTd.appendChild(el('span', 'badge ok', label));
+          matchTd.appendChild(document.createTextNode(' '));
+        }
+      } else {
+        matchTd.appendChild(el('span', 'badge muted', '未命中'));
+      }
+      tr.appendChild(matchTd);
+
+      const actionTd = el('td');
+      const use = el('button', 'btn small', '用作规则');
+      use.type = 'button';
+      use.addEventListener('click', () => {
+        const pattern = document.getElementById('rule-pattern');
+        if (!pattern) return;
+        pattern.value = asset.name;
+        pattern.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        pattern.focus();
+        pattern.select();
+      });
+      actionTd.appendChild(use);
+      tr.appendChild(actionTd);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    frag.appendChild(table);
+    box.replaceChildren(frag);
+  }
+
   async function loadRelease(button) {
     const box = document.getElementById('release-box');
     if (!box) return;
@@ -58,64 +157,12 @@
     button.disabled = true;
     try {
       const data = await api('GET', `/api/repos/${button.dataset.repo}/release`);
-      const frag = document.createDocumentFragment();
-      const head = el('p', 'hint');
-      head.textContent = `最新版本 ${data.tag}` +
-        (data.published ? ` · 发布于 ${data.published}` : '') +
-        ` · 共 ${data.assets.length} 个资产`;
-      frag.appendChild(head);
-
-      if (!data.assets.length) {
-        frag.appendChild(el('p', 'empty', '该版本没有资产。'));
-        box.replaceChildren(frag);
-        return;
-      }
-      const table = el('table');
-      table.innerHTML = '<thead><tr><th>资产</th><th>大小</th><th>sha256</th><th>命中规则</th><th></th></tr></thead>';
-      const tbody = el('tbody');
-      for (const asset of data.assets) {
-        const tr = el('tr');
-
-        const nameTd = el('td', 'asset');
-        nameTd.appendChild(el('code', null, asset.name));
-        tr.appendChild(nameTd);
-
-        tr.appendChild(el('td', null, fmtBytes(asset.size)));
-
-        const digest = asset.digest ? asset.digest.replace('sha256:', '') : '';
-        tr.appendChild(el('td', 'mono', digest ? digest.slice(0, 12) + '…' : '—'));
-
-        const matchTd = el('td');
-        if (asset.matched && asset.matched.length) {
-          for (const label of asset.matched) {
-            matchTd.appendChild(el('span', 'badge ok', label));
-            matchTd.appendChild(document.createTextNode(' '));
-          }
-        } else {
-          matchTd.appendChild(el('span', 'badge muted', '未命中'));
-        }
-        tr.appendChild(matchTd);
-
-        const actionTd = el('td');
-        const use = el('button', 'btn small', '用作规则');
-        use.type = 'button';
-        use.addEventListener('click', () => {
-          const pattern = document.getElementById('rule-pattern');
-          if (!pattern) return;
-          pattern.value = asset.name;
-          pattern.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          pattern.focus();
-          pattern.select();
-        });
-        actionTd.appendChild(use);
-        tr.appendChild(actionTd);
-
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      frag.appendChild(table);
-      box.replaceChildren(frag);
+      releaseMeta = data;
+      releaseAssets = data.assets || [];
+      renderRelease();
     } catch (err) {
+      releaseMeta = null;
+      releaseAssets = null;
       box.replaceChildren(el('p', 'alert err', err.message));
     } finally {
       button.disabled = false;
@@ -138,6 +185,44 @@
     const form = event.target.closest('form[data-confirm]');
     if (form && !window.confirm(form.dataset.confirm)) {
       event.preventDefault();
+    }
+  });
+
+  document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('#rule-form, form[data-delete-rule]');
+    if (!form || event.defaultPrevented) return;
+    event.preventDefault();
+    const isAdd = form.id === 'rule-form';
+    const url = isAdd
+      ? `/api/repos/${form.dataset.repo}/rules`
+      : `/api/rules/${form.dataset.deleteRule}/delete`;
+    const button = form.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        body: isAdd ? new FormData(form) : undefined,
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        let message = text;
+        try { message = JSON.parse(text).error || text; } catch (_) { /* plain text */ }
+        throw new Error(message);
+      }
+      const rulesBox = document.getElementById('rules-box');
+      if (rulesBox) rulesBox.innerHTML = text;
+      if (isAdd) {
+        form.querySelectorAll('input[name="label"], input[name="pattern"]').forEach((input) => {
+          input.value = '';
+        });
+        toast('规则已添加，下次检查生效');
+      } else {
+        toast('规则已删除');
+      }
+    } catch (err) {
+      toast(err.message || '操作失败', true);
+    } finally {
+      if (button) button.disabled = false;
     }
   });
 
@@ -242,6 +327,17 @@
         })
         .catch(() => {});
     }, 5000);
+  }
+
+  const filterInputs = assetFilterInputs();
+  if (filterInputs.length) {
+    loadAssetFilters();
+    filterInputs.forEach((input) => {
+      input.addEventListener('change', () => {
+        saveAssetFilters();
+        if (releaseMeta) renderRelease();
+      });
+    });
   }
 
   const rows = document.querySelectorAll('[data-download]');

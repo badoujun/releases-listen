@@ -24,11 +24,12 @@ var assets embed.FS
 
 // Server holds the HTTP layer.
 type Server struct {
-	st    *store.Store
-	svc   *service.Service
-	mgr   *download.Manager
-	log   *slog.Logger
-	pages map[string]*template.Template
+	st       *store.Store
+	svc      *service.Service
+	mgr      *download.Manager
+	log      *slog.Logger
+	pages    map[string]*template.Template
+	rulesTpl *template.Template
 }
 
 // New parses embedded templates and returns a server.
@@ -37,14 +38,23 @@ func New(st *store.Store, svc *service.Service, mgr *download.Manager, log *slog
 		log = slog.Default()
 	}
 	s := &Server{st: st, svc: svc, mgr: mgr, log: log, pages: map[string]*template.Template{}}
+	funcs := templateFuncs()
 	for _, page := range []string{"dashboard", "repo", "downloads", "calls", "settings"} {
-		t, err := template.New("layout").Funcs(templateFuncs()).ParseFS(assets,
-			"templates/layout.html", "templates/"+page+".html")
+		files := []string{"templates/layout.html", "templates/" + page + ".html"}
+		if page == "repo" {
+			files = append(files, "templates/rules.html")
+		}
+		t, err := template.New("layout").Funcs(funcs).ParseFS(assets, files...)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", page, err)
 		}
 		s.pages[page] = t
 	}
+	rulesTpl, err := template.New("rules").Funcs(funcs).ParseFS(assets, "templates/rules.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse rules template: %w", err)
+	}
+	s.rulesTpl = rulesTpl
 	return s, nil
 }
 
@@ -73,6 +83,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/summary", s.apiSummary)
 	mux.HandleFunc("GET /api/downloads/active", s.apiActiveDownloads)
 	mux.HandleFunc("GET /api/repos/{id}/release", s.apiRelease)
+	mux.HandleFunc("GET /api/repos/{id}/rules", s.apiRules)
+	mux.HandleFunc("POST /api/repos/{id}/rules", s.apiAddRule)
+	mux.HandleFunc("POST /api/rules/{id}/delete", s.apiDeleteRule)
 	mux.HandleFunc("POST /api/repos/{id}/check", s.apiCheck)
 	mux.HandleFunc("POST /api/downloads/{id}/start", s.apiStartDownload)
 	mux.HandleFunc("POST /api/downloads/{id}/pause", s.apiPauseDownload)

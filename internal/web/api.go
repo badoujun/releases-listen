@@ -249,3 +249,65 @@ func (s *Server) apiTestConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
+
+type rulesView struct {
+	Repo  store.Repo
+	Rules []store.Rule
+}
+
+func (s *Server) renderRules(w http.ResponseWriter, repoID int64) {
+	repo, err := s.st.Repo(repoID)
+	if err != nil {
+		apiError(w, http.StatusNotFound, "仓库不存在")
+		return
+	}
+	rules, err := s.st.Rules(repoID)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.rulesTpl.ExecuteTemplate(w, "rules", rulesView{Repo: repo, Rules: rules}); err != nil {
+		s.log.Error("render rules partial", "repo_id", repoID, "err", err)
+	}
+}
+
+func (s *Server) apiRules(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的仓库 ID")
+		return
+	}
+	s.renderRules(w, id)
+}
+
+func (s *Server) apiAddRule(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的仓库 ID")
+		return
+	}
+	if _, err := s.st.AddRule(id, r.FormValue("label"), r.FormValue("platform"), r.FormValue("pattern")); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.renderRules(w, id)
+}
+
+func (s *Server) apiDeleteRule(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的规则 ID")
+		return
+	}
+	rule, err := s.st.Rule(id)
+	if err != nil {
+		apiError(w, http.StatusNotFound, "规则不存在")
+		return
+	}
+	if err := s.st.DeleteRule(id); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.renderRules(w, rule.RepoID)
+}

@@ -32,28 +32,8 @@
     <h2>资产规则</h2>
     <span class="hint">glob 匹配完整资产文件名，区分大小写，必须恰好命中 1 个资产</span>
   </div>
-  {{if .Rules}}
-  <table>
-    <thead><tr><th>名称</th><th>平台</th><th>glob</th><th></th></tr></thead>
-    <tbody>
-    {{range .Rules}}
-      <tr>
-        <td>{{if .Label}}{{.Label}}{{else}}—{{end}}</td>
-        <td>{{if .Platform}}{{.Platform}}{{else}}—{{end}}</td>
-        <td><code>{{.Pattern}}</code></td>
-        <td class="actions">
-          <form method="post" action="/rules/{{.ID}}/delete" data-confirm="删除该规则？">
-            <button class="btn small danger" type="submit">删除</button>
-          </form>
-        </td>
-      </tr>
-    {{end}}
-    </tbody>
-  </table>
-  {{else}}
-  <p class="empty">还没有规则，至少添加一条。</p>
-  {{end}}
-  <form method="post" action="/repos/{{.Repo.ID}}/rules" class="row-form wrap-form">
+  <div id="rules-box">{{template "rules" .}}</div>
+  <form id="rule-form" data-repo="{{.Repo.ID}}" method="post" action="/repos/{{.Repo.ID}}/rules" class="row-form wrap-form">
     <input name="label" placeholder="名称（如 Windows）">
     <select name="platform">
       <option value="windows">Windows</option>
@@ -70,6 +50,15 @@
   <div class="panel-head">
     <h2>最新发布</h2>
     <button class="btn" id="load-release" data-repo="{{.Repo.ID}}">加载资产列表</button>
+  </div>
+  <div class="filter-row" id="asset-filters">
+    <span class="muted">隐藏结尾：</span>
+    <label><input type="checkbox" data-ext=".yml" checked> .yml</label>
+    <label><input type="checkbox" data-ext=".blockmap" checked> .blockmap</label>
+    <label><input type="checkbox" data-ext=".json" checked> .json</label>
+    <label><input type="checkbox" data-ext=".sig" checked> .sig</label>
+    <label><input type="checkbox" data-ext=".sha256" checked> .sha256</label>
+    <span class="hint">仅影响显示，不影响规则匹配</span>
   </div>
   <div id="release-box"><p class="hint">从 GitHub 拉取最新 release 的资产，用来核对规则。</p></div>
 </section>

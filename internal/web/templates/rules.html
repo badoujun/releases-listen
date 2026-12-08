@@ -1,0 +1,24 @@
+{{define "rules"}}
+{{if .Rules}}
+<table>
+  <thead><tr><th>名称</th><th>平台</th><th>glob</th><th></th></tr></thead>
+  <tbody>
+  {{range .Rules}}
+    <tr>
+      <td>{{if .Label}}{{.Label}}{{else}}—{{end}}</td>
+      <td>{{if .Platform}}{{.Platform}}{{else}}—{{end}}</td>
+      <td><code>{{.Pattern}}</code></td>
+      <td class="actions">
+        <form method="post" action="/rules/{{.ID}}/delete" data-confirm="删除该规则？"
+              data-delete-rule="{{.ID}}" data-repo="{{$.Repo.ID}}">
+          <button class="btn small danger" type="submit">删除</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">还没有规则，至少添加一条。</p>
+{{end}}
+{{end}}

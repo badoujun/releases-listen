@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -218,6 +219,55 @@ func TestEndToEndAddCheckDownload(t *testing.T) {
 	body = readBody(t, get("/downloads"))
 	if !strings.Contains(body, "tool-1.0.0-x64-setup.exe") || !strings.Contains(body, "完成") {
 		t.Fatalf("downloads page missing completed row")
+	}
+
+	// Dashboard exposes a delete action for each repository.
+	body = readBody(t, get("/"))
+	if !strings.Contains(body, "/repos/1/delete") {
+		t.Fatal("dashboard missing repository delete action")
+	}
+
+	// The rules partial can be added and deleted without a full page reload.
+	resp = postForm("/api/repos/1/rules", url.Values{
+		"label":    {"Temp"},
+		"platform": {"other"},
+		"pattern":  {"never-*.zip"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("api add rule status = %d", resp.StatusCode)
+	}
+	partial, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(partial), "never-*.zip") || !strings.Contains(string(partial), "data-delete-rule") {
+		t.Fatalf("rules partial missing new rule: %s", partial)
+	}
+	rules, err := st.Rules(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tempRuleID int64
+	for _, rule := range rules {
+		if rule.Pattern == "never-*.zip" {
+			tempRuleID = rule.ID
+		}
+	}
+	if tempRuleID == 0 {
+		t.Fatal("temp rule not persisted")
+	}
+	resp = postForm(fmt.Sprintf("/api/rules/%d/delete", tempRuleID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("api delete rule status = %d", resp.StatusCode)
+	}
+	partial, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(partial), "never-*.zip") || !strings.Contains(string(partial), "tool-*-x64-setup.exe") {
+		t.Fatalf("rules partial after delete = %s", partial)
 	}
 
 	var summary store.Summary
