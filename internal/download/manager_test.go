@@ -647,3 +647,53 @@ func TestSpeedSampler(t *testing.T) {
 		t.Fatal("speed entry not removed with progress")
 	}
 }
+
+func TestStaleSegmentStateIsDiscarded(t *testing.T) {
+	st := testStore(t)
+	repoID, ruleID := seedRepo(t, st)
+	dir := t.TempDir()
+	testSettings(t, st, dir, 1)
+
+	data := bytes.Repeat([]byte("stale-state-"), 800_000) // 9.6 MB
+	srv, _ := assetServer(t, data)
+	dest := filepath.Join(dir, "acme__tool", "tool-stale-setup.exe")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest+".part", []byte("wrong partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := segmentState{
+		Size: 123, Digest: "sha256:wrong", ChunkSize: 1 << 20,
+		Completed: []int{0},
+	}
+	stateData, _ := json.Marshal(state)
+	if err := os.WriteFile(dest+".part.json", stateData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := st.CreateDownload(&store.Download{
+		RepoID: repoID, RuleID: ruleID, Tag: "v14", AssetID: 96,
+		AssetName: "tool-stale-setup.exe", Size: int64(len(data)),
+		Digest: digestOf(data), URL: srv.URL + "/asset", Path: dest, Status: store.StatusQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := newTestManager(t, st)
+	mgr.WaitIdle()
+
+	row, _ := st.Download(id)
+	if row.Status != store.StatusDone {
+		t.Fatalf("status = %s (%s)", row.Status, row.Error)
+	}
+	got, _ := os.ReadFile(dest)
+	if !bytes.Equal(got, data) {
+		t.Fatal("fresh download content mismatch")
+	}
+	for _, p := range []string{dest + ".part", dest + ".part.json"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s should be gone: %v", p, err)
+		}
+	}
+}

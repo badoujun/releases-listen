@@ -58,26 +58,44 @@ func chunkLength(size, chunkSize int64, idx int) int64 {
 	return end - start
 }
 
-func loadSegmentState(statePath string, dl store.Download, chunkSize int64) map[int]bool {
+func loadSegmentState(statePath string, dl store.Download) (map[int]bool, int64, bool) {
+	if dl.Size <= 0 {
+		return nil, 0, false
+	}
 	data, err := os.ReadFile(statePath)
 	if err != nil {
-		return nil
+		return nil, 0, false
 	}
 	var st segmentState
 	if json.Unmarshal(data, &st) != nil {
-		return nil
+		return nil, 0, false
 	}
-	if st.Size != dl.Size || st.Digest != dl.Digest || st.ChunkSize != chunkSize {
-		return nil
+	if st.Size != dl.Size || st.Digest != dl.Digest {
+		return nil, 0, false
 	}
-	chunks := int((dl.Size + chunkSize - 1) / chunkSize)
+	if st.ChunkSize < 64<<10 || st.ChunkSize > 16<<20 || st.ChunkSize > dl.Size {
+		return nil, 0, false
+	}
+	chunks := int((dl.Size + st.ChunkSize - 1) / st.ChunkSize)
 	out := map[int]bool{}
 	for _, idx := range st.Completed {
-		if idx >= 0 && idx < chunks {
-			out[idx] = true
+		if idx < 0 || idx >= chunks {
+			return nil, 0, false
 		}
+		out[idx] = true
 	}
-	return out
+	return out, st.ChunkSize, true
+}
+
+// validSegmentState reports whether the checkpoint belongs to this download
+// and has a matching preallocated file. Stale or foreign checkpoints must not
+// block a fresh single-stream attempt.
+func validSegmentState(statePath, partPath string, dl store.Download) bool {
+	if _, _, ok := loadSegmentState(statePath, dl); !ok {
+		return false
+	}
+	fi, err := os.Stat(partPath)
+	return err == nil && fi.Size() == dl.Size
 }
 
 // downloadSegmented downloads missing chunks in parallel over multiple
@@ -99,16 +117,19 @@ func (m *Manager) downloadSegmented(ctx context.Context, dl store.Download, sett
 		return errors.New("没有支持分片的线路")
 	}
 	chunkSize := chooseChunkSize(dl.Size, threads)
-	chunks := int((dl.Size + chunkSize - 1) / chunkSize)
 	statePath := part + ".json"
 
-	completed := loadSegmentState(statePath, dl, chunkSize)
-	if completed == nil {
+	completed, savedChunkSize, stateOK := loadSegmentState(statePath, dl)
+	if stateOK && savedChunkSize > 0 {
+		// Resume with the checkpoint's layout even if the thread count changed.
+		chunkSize = savedChunkSize
+	} else {
 		completed = map[int]bool{}
 	}
 	if fi, err := os.Stat(part); err != nil || fi.Size() != dl.Size {
 		completed = map[int]bool{}
 	}
+	chunks := int((dl.Size + chunkSize - 1) / chunkSize)
 	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return fmt.Errorf("打开分片文件失败: %w", err)

@@ -554,8 +554,19 @@ func (m *Manager) transfer(ctx context.Context, dl store.Download, settings stor
 		return fmt.Errorf("创建目录失败: %w", err)
 	}
 	part := dl.Path + ".part"
-	_, stateErr := os.Stat(part + ".json")
-	hasSegmentState := stateErr == nil
+	hasSegmentState := false
+	if _, err := os.Stat(part + ".json"); err == nil {
+		if validSegmentState(part+".json", part, dl) {
+			hasSegmentState = true
+		} else {
+			m.log.Warn("discarded stale segment checkpoint", "asset", dl.AssetName)
+			for _, p := range []string{part, part + ".json", part + ".json.tmp"} {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("清理失效分片断点 %s: %w", p, err)
+				}
+			}
+		}
+	}
 	hasCustomRoutes := strings.TrimSpace(settings.CustomRoutes) != ""
 	canAccel := settings.AccelEnabled || hasCustomRoutes
 
@@ -576,9 +587,6 @@ func (m *Manager) transfer(ctx context.Context, dl store.Download, settings stor
 		threads = 2
 	}
 	if hasSegmentState {
-		if dl.Size < segmentThreshold {
-			return errors.New("存在分片断点，但文件小于分片阈值；断点已保留")
-		}
 		if len(segRoutes) == 0 {
 			return errors.New("存在分片断点，但当前没有支持 Range 的线路；断点已保留，稍后重试")
 		}
