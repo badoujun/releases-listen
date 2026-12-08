@@ -608,3 +608,42 @@ func TestSegmentedStateKeptWhenNoRangeRoute(t *testing.T) {
 		t.Fatalf("partial file was removed: %v", err)
 	}
 }
+
+func TestSpeedSampler(t *testing.T) {
+	st := testStore(t)
+	mgr := New(st)
+	t0 := time.Now()
+
+	mgr.mu.Lock()
+	mgr.progress[1] = 1000
+	mgr.mu.Unlock()
+	mgr.sampleSpeedsOnce(t0)
+	if got := mgr.Speed()[1]; got != 0 {
+		t.Fatalf("first sample speed = %d, want 0", got)
+	}
+
+	mgr.mu.Lock()
+	mgr.progress[1] = 3000
+	mgr.mu.Unlock()
+	mgr.sampleSpeedsOnce(t0.Add(time.Second))
+	if got := mgr.Speed()[1]; got != 2000 {
+		t.Fatalf("speed = %d, want 2000", got)
+	}
+
+	// A retry can move the byte counter backwards; speed must clamp to zero.
+	mgr.mu.Lock()
+	mgr.progress[1] = 2500
+	mgr.mu.Unlock()
+	mgr.sampleSpeedsOnce(t0.Add(2 * time.Second))
+	if got := mgr.Speed()[1]; got != 0 {
+		t.Fatalf("speed after decrease = %d, want 0", got)
+	}
+
+	mgr.mu.Lock()
+	delete(mgr.progress, 1)
+	mgr.mu.Unlock()
+	mgr.sampleSpeedsOnce(t0.Add(3 * time.Second))
+	if _, ok := mgr.Speed()[1]; ok {
+		t.Fatal("speed entry not removed with progress")
+	}
+}

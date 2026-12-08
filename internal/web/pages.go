@@ -50,6 +50,7 @@ type downloadsView struct {
 	FilterStatus string
 	Statuses     []string
 	Progress     map[int64]int64
+	Speeds       map[int64]int64
 }
 
 type callsView struct {
@@ -176,6 +177,7 @@ func (s *Server) downloadsPage(w http.ResponseWriter, r *http.Request) {
 		Statuses: []string{store.StatusAvailable, store.StatusQueued, store.StatusDownloading,
 			store.StatusVerifying, store.StatusPaused, store.StatusDone, store.StatusFailed},
 		Progress: progress,
+		Speeds:   s.mgr.Speed(),
 	}
 	view.PrevURL = downloadPageURL(repoID, status, page-1)
 	view.NextURL = downloadPageURL(repoID, status, page+1)

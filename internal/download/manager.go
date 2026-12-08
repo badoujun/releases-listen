@@ -64,6 +64,11 @@ type probeCacheEntry struct {
 	routes []Route
 }
 
+type speedSample struct {
+	bytes int64
+	at    time.Time
+}
+
 // Manager owns the download worker pool and live progress counters.
 type Manager struct {
 	st  *store.Store
@@ -72,15 +77,17 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	queue    []int64
-	known    map[int64]bool
-	paused   map[int64]bool
-	running  map[int64]runningDownload
-	active   int
-	limit    int
-	progress map[int64]int64
+	mu        sync.Mutex
+	cond      *sync.Cond
+	queue     []int64
+	known     map[int64]bool
+	paused    map[int64]bool
+	running   map[int64]runningDownload
+	active    int
+	limit     int
+	progress  map[int64]int64
+	speeds    map[int64]int64
+	speedPrev map[int64]speedSample
 
 	wg         sync.WaitGroup
 	retryDelay time.Duration
@@ -104,6 +111,8 @@ func New(st *store.Store, opts ...Option) *Manager {
 		paused:     map[int64]bool{},
 		running:    map[int64]runningDownload{},
 		progress:   map[int64]int64{},
+		speeds:     map[int64]int64{},
+		speedPrev:  map[int64]speedSample{},
 		limit:      store.DefaultConcurrency,
 		retryDelay: defaultRetryDelay,
 		probeCache: map[string]probeCacheEntry{},
@@ -130,10 +139,14 @@ func (m *Manager) Start(limit int) error {
 	for _, id := range ids {
 		m.Enqueue(id)
 	}
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go func() {
 		defer m.wg.Done()
 		m.dispatch()
+	}()
+	go func() {
+		defer m.wg.Done()
+		m.sampleSpeeds()
 	}()
 	return nil
 }
@@ -218,6 +231,54 @@ func (m *Manager) currentProgress(id int64) int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.progress[id]
+}
+
+// Speed returns the latest sampled bytes-per-second for active downloads.
+func (m *Manager) Speed() map[int64]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]int64, len(m.speeds))
+	for id, v := range m.speeds {
+		out[id] = v
+	}
+	return out
+}
+
+func (m *Manager) sampleSpeeds() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case now := <-ticker.C:
+			m.sampleSpeedsOnce(now)
+		}
+	}
+}
+
+func (m *Manager) sampleSpeedsOnce(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, bytes := range m.progress {
+		if prev, ok := m.speedPrev[id]; ok {
+			elapsed := now.Sub(prev.at)
+			if elapsed > 0 {
+				delta := bytes - prev.bytes
+				if delta < 0 {
+					delta = 0
+				}
+				m.speeds[id] = int64(float64(delta) / elapsed.Seconds())
+			}
+		}
+		m.speedPrev[id] = speedSample{bytes: bytes, at: now}
+	}
+	for id := range m.speedPrev {
+		if _, ok := m.progress[id]; !ok {
+			delete(m.speedPrev, id)
+			delete(m.speeds, id)
+		}
+	}
 }
 
 func (m *Manager) isPaused(id int64) bool {
@@ -349,6 +410,8 @@ func (m *Manager) dispatch() {
 				delete(m.known, id)
 				delete(m.progress, id)
 				delete(m.paused, id)
+				delete(m.speeds, id)
+				delete(m.speedPrev, id)
 				m.active--
 				m.cond.Broadcast()
 				m.mu.Unlock()

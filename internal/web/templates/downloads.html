@@ -18,7 +18,7 @@
 
 {{if .Downloads}}
 <table class="downloads">
-  <thead><tr><th>ID</th><th>仓库</th><th>版本</th><th>资产</th><th>大小</th><th>进度</th><th>状态</th><th>时间</th><th></th></tr></thead>
+  <thead><tr><th>ID</th><th>仓库</th><th>版本</th><th>资产</th><th>大小</th><th>进度</th><th>速度</th><th>状态</th><th>时间</th><th></th></tr></thead>
   <tbody>
   {{range .Downloads}}
     <tr data-download="{{.ID}}" data-size="{{.Size}}">
@@ -30,6 +30,9 @@
       <td class="prog">
         <div class="bar"><span data-bar="{{.ID}}" style="width: {{pct .Bytes .Size}}%"></span></div>
         <small data-bytes="{{.ID}}">{{humanBytes .Bytes}} / {{humanBytes .Size}}</small>
+      </td>
+      <td class="speed" data-speed="{{.ID}}">
+        {{if eq .Status "downloading"}}{{with index $.Speeds .ID}}{{humanBytes .}}/s{{else}}—{{end}}{{else}}—{{end}}
       </td>
       <td>
         <span class="badge {{statusClass .Status}}" data-status="{{.ID}}">{{statusText .Status}}</span>

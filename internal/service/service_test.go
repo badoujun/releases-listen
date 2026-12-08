@@ -1,8 +1,11 @@
 package service
 
 import (
+	"path/filepath"
 	"testing"
+	"time"
 
+	"releases-listen/internal/download"
 	"releases-listen/internal/github"
 	"releases-listen/internal/store"
 )
@@ -74,5 +77,48 @@ func TestSafeAssetName(t *testing.T) {
 		if got := safeAssetName(in, 9); got != want {
 			t.Errorf("safeAssetName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestEnsureDownloadSkipsActivePath(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repoID, _, err := st.AddRepo("acme", "tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleID, err := st.AddRule(repoID, "Windows", "windows", "tool-*.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	settings := store.Settings{Interval: time.Hour, APIBase: store.DefaultAPIBase, DownloadDir: dir, Concurrency: 1, Threads: 1}
+	dest := filepath.Join(dir, "acme__tool", "tool-1.0.0.exe")
+	if _, err := st.CreateDownload(&store.Download{
+		RepoID: repoID, RuleID: ruleID, Tag: "v0", AssetID: 1, AssetName: "tool-1.0.0.exe",
+		Size: 10, Digest: "sha256:old", URL: "http://old", Path: dest, Status: store.StatusDownloading,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := st.Repo(repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := download.New(st)
+	svc := New(st, mgr)
+	rel := &github.Release{TagName: "v1"}
+	asset := github.Asset{ID: 2, Name: "tool-1.0.0.exe", Size: 10, Digest: "sha256:new", BrowserDownloadURL: "http://new"}
+	if _, err := svc.ensureDownload(repo, settings, rel, asset, ruleID); err != nil {
+		t.Fatal(err)
+	}
+	list, total, err := st.Downloads(store.DownloadFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(list) != 1 {
+		t.Fatalf("created duplicate rows: total=%d list=%+v", total, list)
 	}
 }

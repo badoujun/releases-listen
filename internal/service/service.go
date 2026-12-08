@@ -233,6 +233,14 @@ func (s *Service) ensureDownload(repo store.Repo, settings store.Settings, rel *
 	if h := asset.SHA256(); h != "" {
 		digest = "sha256:" + h
 	}
+	dest := destPath(settings, repo, asset)
+	active, err := s.st.ActiveAtPath(repo.ID, dest)
+	if err != nil {
+		return actionFailed, err
+	}
+	if active != nil {
+		return actionActive, nil
+	}
 
 	existing, err := s.st.LatestDownload(repo.ID, asset.ID, digest)
 	if err != nil {
@@ -263,7 +271,6 @@ func (s *Service) ensureDownload(repo store.Repo, settings store.Settings, rel *
 		}
 	}
 
-	dest := destPath(settings, repo, asset)
 	status := store.StatusQueued
 	if !repo.AutoDownload {
 		status = store.StatusAvailable

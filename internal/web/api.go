@@ -207,6 +207,7 @@ type activeDownload struct {
 	Status string `json:"status"`
 	Bytes  int64  `json:"bytes"`
 	Size   int64  `json:"size"`
+	Speed  int64  `json:"speed"`
 	Error  string `json:"error"`
 }
 
@@ -217,13 +218,17 @@ func (s *Server) apiActiveDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	progress := s.mgr.Progress()
+	speeds := s.mgr.Speed()
 	out := make([]activeDownload, 0, len(list))
 	for _, dl := range list {
 		bytes := dl.Bytes
 		if p, ok := progress[dl.ID]; ok && p > bytes {
 			bytes = p
 		}
-		out = append(out, activeDownload{ID: dl.ID, Status: dl.Status, Bytes: bytes, Size: dl.Size, Error: dl.Error})
+		out = append(out, activeDownload{
+			ID: dl.ID, Status: dl.Status, Bytes: bytes, Size: dl.Size,
+			Speed: speeds[dl.ID], Error: dl.Error,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"downloads": out})
 }

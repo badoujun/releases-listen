@@ -360,6 +360,8 @@
           if (bar) bar.style.width = (size > 0 ? Math.min(100, live.bytes * 100 / size) : 0) + '%';
           const bytesEl = row.querySelector(`[data-bytes="${id}"]`);
           if (bytesEl) bytesEl.textContent = `${fmtBytes(live.bytes)} / ${fmtBytes(size)}`;
+          const speedEl = row.querySelector(`[data-speed="${id}"]`);
+          if (speedEl) speedEl.textContent = live.speed > 0 ? `${fmtBytes(live.speed)}/s` : '—';
           const label = STATUS[live.status] || live.status;
           if (badge && badge.textContent !== label) badge.textContent = label;
         }

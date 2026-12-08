@@ -255,3 +255,35 @@ func TestDownloadsAndCalls(t *testing.T) {
 		t.Fatalf("calls = %+v total=%d err=%v", calls, total, err)
 	}
 }
+
+func TestActiveAtPath(t *testing.T) {
+	st := openTestStore(t)
+	repoID, _, err := st.AddRepo("acme", "tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tool.exe")
+	id, err := st.CreateDownload(&Download{
+		RepoID: repoID, Tag: "v1", AssetID: 1, AssetName: "tool.exe", Size: 1,
+		Digest: "sha256:aa", URL: "http://x", Path: path, Status: StatusDownloading,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := st.ActiveAtPath(repoID, path)
+	if err != nil || active == nil || active.ID != id {
+		t.Fatalf("active at path = %+v err=%v", active, err)
+	}
+	if err := st.SetDownloadPaused(id); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveAtPath(repoID, path); err != nil || active == nil {
+		t.Fatalf("paused row not found: %+v err=%v", active, err)
+	}
+	if err := st.FinishDownload(id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveAtPath(repoID, path); err != nil || active != nil {
+		t.Fatalf("finished row still active: %+v err=%v", active, err)
+	}
+}

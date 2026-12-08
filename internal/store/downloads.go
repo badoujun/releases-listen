@@ -119,6 +119,25 @@ func (s *Store) LatestDownload(repoID, assetID int64, digest string) (*Download,
 	return &d, nil
 }
 
+// ActiveAtPath returns an in-flight or paused download occupying a
+// destination path. It prevents two rows with the same filename (for example
+// a re-uploaded asset with a new digest) from sharing one .part file.
+func (s *Store) ActiveAtPath(repoID int64, path string) (*Download, error) {
+	d, err := scanDownload(s.db.QueryRow(`SELECT `+downloadColumns+`
+		FROM downloads d LEFT JOIN repos r ON r.id = d.repo_id
+		WHERE d.repo_id = ? AND d.path = ?
+			AND d.status IN (?, ?, ?, ?)
+		ORDER BY d.id DESC LIMIT 1`,
+		repoID, path, StatusQueued, StatusDownloading, StatusVerifying, StatusPaused))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 // Download loads one row by ID.
 func (s *Store) Download(id int64) (Download, error) {
 	return scanDownload(s.db.QueryRow(`SELECT `+downloadColumns+`
