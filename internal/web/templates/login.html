@@ -1,0 +1,20 @@
+{{define "login"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · releases-listen</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-body">
+  <form method="post" action="/login" class="panel login-card">
+    <h1>releases-listen</h1>
+    <p class="hint">请输入首次运行时生成的访问密码</p>
+    {{if .Error}}<div class="alert err">{{.Error}}</div>{{end}}
+    <input type="password" name="password" placeholder="访问密码" autocomplete="current-password" autofocus required>
+    <button class="btn primary" type="submit">登录</button>
+    <p class="hint">密码保存在数据目录的 <code>password.txt</code>，不支持修改。</p>
+  </form>
+</body>
+</html>{{end}}

@@ -15,7 +15,8 @@
 - 代理（http/https/socks5）与自定义加速线路可叠加
 - sha256 校验、原子改名、失败重试 3 次
 - 只保留最新：成功后清理同规则旧文件；新版本缺少某平台资产时保留该平台最后一个可用包
-- Web UI：仓库/规则管理、真实资产列表对照、下载进度、暂停/删除、API 调用记录、设置
+- Web UI：密码登录、仓库/规则管理、真实资产列表对照、下载进度/速度、暂停/删除、API 调用记录、设置
+- 首次运行生成固定访问密码，页面和 API 均需登录；密码不提供修改入口
 - 日志输出到 stderr（systemd 下进 journald）
 
 ## 快速开始
@@ -27,9 +28,23 @@ CGO_ENABLED=0 go build -trimpath -o releases-listen ./cmd/releases-listen
 ```
 
 首次运行创建 `~/.local/share/releases-listen/app.db`，下载目录默认
-`~/Downloads/releases-listen/<owner>__<repo>/`。
+`~/Downloads/releases-listen/<owner>__<repo>/`。首次启动还会生成访问密码：
+
+- 终端会打印一次密码
+- 同时写入 `~/.local/share/releases-listen/password.txt`（权限 600）
+- 打开 `http://127.0.0.1:8787` 后输入该密码登录
 
 添加仓库后立即检查一次；默认自动下载当前最新版，可在仓库详情里关闭。
+
+## 登录与密码
+
+- 密码在第一次运行 `serve` 时生成（20 位），之后固定不变，没有修改入口
+- 数据库只保存加盐哈希；明文只写入数据目录的 `password.txt` 供找回
+- 登录成功后写入 HttpOnly 会话 Cookie，有效期 7 天；进程重启后需重新登录
+- 除 `/login` 和静态资源外，页面与 API 都要求登录；API 未登录返回 401
+- 连续输错 5 次会锁定 1 分钟
+- 如果忘记密码且 `password.txt` 丢失：删除 `app.db` 会重新生成密码，但仓库配置、下载历史和设置都会丢失
+- `releases-listen check` 是一次性 CLI，不需要登录
 
 ## 示例规则
 

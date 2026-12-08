@@ -11,12 +11,17 @@
 <header class="topbar">
   <div class="wrap topbar-inner">
     <a class="brand" href="/">releases<span class="dot">·</span>listen</a>
-    <nav>
-      <a href="/" class="{{if eq .Nav "dashboard"}}active{{end}}">概览</a>
-      <a href="/downloads" class="{{if eq .Nav "downloads"}}active{{end}}">下载</a>
-      <a href="/calls" class="{{if eq .Nav "calls"}}active{{end}}">调用</a>
-      <a href="/settings" class="{{if eq .Nav "settings"}}active{{end}}">设置</a>
-    </nav>
+    <div class="topbar-right">
+      <nav>
+        <a href="/" class="{{if eq .Nav "dashboard"}}active{{end}}">概览</a>
+        <a href="/downloads" class="{{if eq .Nav "downloads"}}active{{end}}">下载</a>
+        <a href="/calls" class="{{if eq .Nav "calls"}}active{{end}}">调用</a>
+        <a href="/settings" class="{{if eq .Nav "settings"}}active{{end}}">设置</a>
+      </nav>
+      <form method="post" action="/logout" class="logout-form">
+        <button class="btn small" type="submit">退出</button>
+      </form>
+    </div>
   </div>
 </header>
 <main class="wrap">

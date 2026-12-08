@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"releases-listen/internal/auth"
 	"releases-listen/internal/download"
 	"releases-listen/internal/service"
 	"releases-listen/internal/store"
@@ -96,14 +98,23 @@ func TestEndToEndAddCheckDownload(t *testing.T) {
 	}
 	defer mgr.Stop()
 	svc := service.New(st, mgr)
-	handler, err := web.New(st, svc, mgr, nil)
+	authMgr := auth.New(st, t.TempDir())
+	password, generated, err := authMgr.EnsurePassword()
+	if err != nil || !generated {
+		t.Fatalf("ensure password: generated=%v err=%v", generated, err)
+	}
+	handler, err := web.New(st, svc, mgr, authMgr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ui := httptest.NewServer(handler.Handler())
 	defer ui.Close()
 
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	postForm := func(path string, values url.Values) *http.Response {
@@ -123,9 +134,56 @@ func TestEndToEndAddCheckDownload(t *testing.T) {
 		return resp
 	}
 
+	// Authentication is required for pages and APIs.
+	anon := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := anon.Get(ui.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+		t.Fatalf("anonymous page status = %d location = %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	resp, err = anon.Get(ui.URL + "/api/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous api status = %d", resp.StatusCode)
+	}
+	resp, err = anon.Get(ui.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(loginBody), `name="password"`) {
+		t.Fatalf("login page status=%d body=%s", resp.StatusCode, loginBody)
+	}
+
+	resp, err = client.PostForm(ui.URL+"/login", url.Values{"password": {"wrong"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("wrong login status = %d", resp.StatusCode)
+	}
+	resp, err = client.PostForm(ui.URL+"/login", url.Values{"password": {password}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("login status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
 	// Add the repository through the form; it starts a background check
 	// which fails because there are no rules yet.
-	resp := postForm("/repos", url.Values{"repo": {"acme/tool"}})
+	resp = postForm("/repos", url.Values{"repo": {"acme/tool"}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("add repo status = %d", resp.StatusCode)
 	}
@@ -292,6 +350,18 @@ func TestEndToEndAddCheckDownload(t *testing.T) {
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Fatalf("downloaded file still exists after delete: %v", err)
 	}
+
+	// Logout invalidates the session cookie.
+	resp = postForm("/logout", nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout status = %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp = get("/api/summary")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("api after logout status = %d", resp.StatusCode)
+	}
+	resp.Body.Close()
 }
 
 func readBody(t *testing.T, resp *http.Response) string {

@@ -494,7 +494,9 @@ func TestSegmentedResumeSkipsCompletedChunks(t *testing.T) {
 	data := bytes.Repeat([]byte("abcdefghijklmnop"), 700_000) // 11.2 MB
 	srv, ranges := assetServer(t, data)
 	dest := filepath.Join(dir, "acme__tool", "tool-resume-setup.exe")
-	chunkSize := chooseChunkSize(int64(len(data)), threads)
+	// Deliberately use a chunk size that differs from what the current
+	// thread count would choose: resume must adopt the checkpoint layout.
+	chunkSize := int64(4 << 20)
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		t.Fatal(err)
 	}

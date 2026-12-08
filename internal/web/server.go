@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"releases-listen/internal/auth"
 	"releases-listen/internal/download"
 	"releases-listen/internal/service"
 	"releases-listen/internal/store"
@@ -27,17 +28,19 @@ type Server struct {
 	st       *store.Store
 	svc      *service.Service
 	mgr      *download.Manager
+	auth     *auth.Manager
 	log      *slog.Logger
 	pages    map[string]*template.Template
 	rulesTpl *template.Template
+	loginTpl *template.Template
 }
 
 // New parses embedded templates and returns a server.
-func New(st *store.Store, svc *service.Service, mgr *download.Manager, log *slog.Logger) (*Server, error) {
+func New(st *store.Store, svc *service.Service, mgr *download.Manager, authMgr *auth.Manager, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{st: st, svc: svc, mgr: mgr, log: log, pages: map[string]*template.Template{}}
+	s := &Server{st: st, svc: svc, mgr: mgr, auth: authMgr, log: log, pages: map[string]*template.Template{}}
 	funcs := templateFuncs()
 	for _, page := range []string{"dashboard", "repo", "downloads", "calls", "settings"} {
 		files := []string{"templates/layout.html", "templates/" + page + ".html"}
@@ -55,6 +58,11 @@ func New(st *store.Store, svc *service.Service, mgr *download.Manager, log *slog
 		return nil, fmt.Errorf("parse rules template: %w", err)
 	}
 	s.rulesTpl = rulesTpl
+	loginTpl, err := template.New("login").Funcs(funcs).ParseFS(assets, "templates/login.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse login template: %w", err)
+	}
+	s.loginTpl = loginTpl
 	return s, nil
 }
 
@@ -66,6 +74,10 @@ func (s *Server) Handler() http.Handler {
 		panic(err)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
+
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginSubmit)
+	mux.HandleFunc("POST /logout", s.logout)
 
 	mux.HandleFunc("GET /", s.dashboard)
 	mux.HandleFunc("GET /repos/{id}", s.repoPage)
@@ -93,7 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/downloads/{id}/reveal", s.apiReveal)
 	mux.HandleFunc("POST /api/test-connection", s.apiTestConnection)
 
-	return s.middleware(mux)
+	return s.middleware(s.authMiddleware(mux))
 }
 
 type statusWriter struct {

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"releases-listen/internal/auth"
 	"releases-listen/internal/download"
 	"releases-listen/internal/scheduler"
 	"releases-listen/internal/service"
@@ -96,6 +97,22 @@ func serveCmd(args []string) error {
 	}
 	defer st.Close()
 
+	authMgr := auth.New(st, *dataDir)
+	password, generated, err := authMgr.EnsurePassword()
+	if err != nil {
+		return fmt.Errorf("初始化登录密码: %w", err)
+	}
+	if generated {
+		fmt.Fprintf(os.Stderr, "\n========================================\n首次运行，已生成访问密码：\n    %s\n已保存到 %s（权限 600）\n========================================\n\n",
+			password, authMgr.PasswordPath())
+	} else {
+		if _, statErr := os.Stat(authMgr.PasswordPath()); statErr != nil {
+			logger.Warn("访问密码文件不存在；如忘记密码，可删除数据库后重新生成", "file", authMgr.PasswordPath())
+		} else {
+			logger.Info("访问密码已加载", "file", authMgr.PasswordPath())
+		}
+	}
+
 	settings, err := st.LoadSettings()
 	if err != nil {
 		return fmt.Errorf("读取设置: %w", err)
@@ -107,7 +124,7 @@ func serveCmd(args []string) error {
 	defer mgr.Stop()
 
 	svc := service.New(st, mgr)
-	webServer, err := web.New(st, svc, mgr, logger)
+	webServer, err := web.New(st, svc, mgr, authMgr, logger)
 	if err != nil {
 		return err
 	}
@@ -119,7 +136,7 @@ func serveCmd(args []string) error {
 
 	if host, _, splitErr := net.SplitHostPort(*listen); splitErr == nil {
 		if host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "" {
-			logger.Warn("Web UI 可被其他主机访问，且无认证", "listen", *listen)
+			logger.Warn("Web UI 监听在非本机地址，登录密码是唯一认证", "listen", *listen)
 		}
 	}
 
