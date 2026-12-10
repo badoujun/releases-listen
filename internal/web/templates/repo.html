@@ -29,6 +29,22 @@
 
 <section class="panel">
   <div class="panel-head">
+    <h2>Cloudreve 上传</h2>
+    <button class="btn" type="button" data-sync-upload="{{.Repo.ID}}">同步上传最新版本</button>
+  </div>
+  <form method="post" action="/repos/{{.Repo.ID}}/cloudreve" class="row-form wrap-form">
+    <label class="check"><input type="checkbox" name="cloudreve_auto_upload" {{if .Repo.Cloudreve.AutoUpload}}checked{{end}}> 下载完成后自动上传</label>
+    <input name="cloudreve_url" value="{{.Repo.Cloudreve.URL}}" placeholder="地址，如 https://pan.example.com">
+    <input name="cloudreve_email" value="{{.Repo.Cloudreve.Email}}" placeholder="账号邮箱" autocomplete="off">
+    <input type="password" name="cloudreve_password" value="{{.Repo.Cloudreve.Password}}" placeholder="密码" autocomplete="off">
+    <input name="cloudreve_path" value="{{.Repo.Cloudreve.Path}}" placeholder="上传目录，如 releases/listen">
+    <button class="btn primary" type="submit">保存</button>
+  </form>
+  <p class="hint">该仓库独立配置；上传目录相对 <code>cloudreve://my</code>，不存在会自动创建，同名文件会覆盖。“同步上传最新版本”会把每个规则最近一次下载完成的文件上传一份；修改配置后请先保存。</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
     <h2>资产规则</h2>
     <span class="hint">glob 匹配完整资产文件名，区分大小写，必须恰好命中 1 个资产</span>
   </div>
@@ -67,14 +83,18 @@
   <h2>最近下载</h2>
   {{if .Recent}}
   <table>
-    <thead><tr><th>版本</th><th>资产</th><th>大小</th><th>状态</th><th>时间</th></tr></thead>
+    <thead><tr><th>版本</th><th>资产</th><th>大小</th><th>状态</th><th>上传</th><th>时间</th></tr></thead>
     <tbody>
     {{range .Recent}}
-      <tr>
+      <tr data-download="{{.ID}}" data-size="{{.Size}}">
         <td><code>{{.Tag}}</code></td>
         <td class="asset">{{.AssetName}}</td>
         <td>{{humanBytes .Size}}</td>
         <td><span class="badge {{statusClass .Status}}">{{statusText .Status}}</span></td>
+        <td>
+          {{if .UploadStatus}}<span class="badge {{statusClass .UploadStatus}}" data-upload-badge="{{.ID}}">{{statusText .UploadStatus}}</span>{{else}}—{{end}}
+          {{if .UploadError}}<div class="sub err-text" title="{{.UploadError}}">{{trim .UploadError 40}}</div>{{end}}
+        </td>
         <td title="{{localTime .CreatedAt}}">{{timeAgo .CreatedAt}}</td>
       </tr>
     {{end}}

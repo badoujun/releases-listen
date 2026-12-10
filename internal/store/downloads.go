@@ -18,31 +18,41 @@ const (
 	StatusFailed      = "failed"
 )
 
+// Cloudreve upload states.
+const (
+	UploadUploading = "uploading"
+	UploadUploaded  = "uploaded"
+	UploadFailed    = "upload_failed"
+)
+
 // ErrDuplicateActive is returned when an active download for the same asset
 // and digest already exists.
 var ErrDuplicateActive = errors.New("download already active")
 
 // Download is one asset transfer attempt.
 type Download struct {
-	ID         int64
-	RepoID     int64
-	RuleID     int64
-	Owner      string
-	Name       string
-	Tag        string
-	AssetID    int64
-	AssetName  string
-	Size       int64
-	Digest     string
-	URL        string
-	Path       string
-	Status     string
-	Bytes      int64
-	Error      string
-	Attempts   int
-	CreatedAt  time.Time
-	StartedAt  *time.Time
-	FinishedAt *time.Time
+	ID           int64
+	RepoID       int64
+	RuleID       int64
+	Owner        string
+	Name         string
+	Tag          string
+	AssetID      int64
+	AssetName    string
+	Size         int64
+	Digest       string
+	URL          string
+	Path         string
+	Status       string
+	Bytes        int64
+	Error        string
+	Attempts     int
+	UploadStatus string // "", uploading, uploaded, upload_failed
+	UploadError  string
+	UploadedAt   *time.Time
+	CreatedAt    time.Time
+	StartedAt    *time.Time
+	FinishedAt   *time.Time
 }
 
 // Label is "owner/repo".
@@ -59,22 +69,26 @@ type DownloadFilter struct {
 const downloadColumns = `d.id, d.repo_id, COALESCE(d.rule_id, 0),
 	COALESCE(r.owner, ''), COALESCE(r.name, ''),
 	d.tag, d.asset_id, d.asset_name, d.size, d.digest, d.url, d.path,
-	d.status, d.bytes, d.error, d.attempts, d.created_at, d.started_at, d.finished_at`
+	d.status, d.bytes, d.error, d.attempts, d.created_at, d.started_at, d.finished_at,
+	d.upload_status, d.upload_error, d.uploaded_at`
 
 func scanDownload(sc scanner) (Download, error) {
 	var (
 		d                 Download
 		created           string
 		started, finished sql.NullString
+		uploaded          sql.NullString
 	)
 	if err := sc.Scan(&d.ID, &d.RepoID, &d.RuleID, &d.Owner, &d.Name,
 		&d.Tag, &d.AssetID, &d.AssetName, &d.Size, &d.Digest, &d.URL, &d.Path,
-		&d.Status, &d.Bytes, &d.Error, &d.Attempts, &created, &started, &finished); err != nil {
+		&d.Status, &d.Bytes, &d.Error, &d.Attempts, &created, &started, &finished,
+		&d.UploadStatus, &d.UploadError, &uploaded); err != nil {
 		return Download{}, err
 	}
 	d.CreatedAt, _ = time.Parse(timeLayout, created)
 	d.StartedAt = parseTime(started)
 	d.FinishedAt = parseTime(finished)
+	d.UploadedAt = parseTime(uploaded)
 	return d, nil
 }
 
@@ -236,6 +250,30 @@ func (s *Store) FailDownload(id int64, msg string) error {
 	return err
 }
 
+// BeginUpload marks a completed download as being uploaded to Cloudreve.
+func (s *Store) BeginUpload(id int64) error {
+	_, err := s.db.Exec(`UPDATE downloads
+		SET upload_status = ?, upload_error = '', uploaded_at = NULL
+		WHERE id = ?`, UploadUploading, id)
+	return err
+}
+
+// FinishUpload records a successful Cloudreve upload.
+func (s *Store) FinishUpload(id int64) error {
+	_, err := s.db.Exec(`UPDATE downloads
+		SET upload_status = ?, upload_error = '', uploaded_at = ?
+		WHERE id = ?`, UploadUploaded, fmtTime(nowUTC()), id)
+	return err
+}
+
+// FailUpload records a failed Cloudreve upload without touching the download.
+func (s *Store) FailUpload(id int64, msg string) error {
+	_, err := s.db.Exec(`UPDATE downloads
+		SET upload_status = ?, upload_error = ?
+		WHERE id = ?`, UploadFailed, msg, id)
+	return err
+}
+
 // SetDownloadPaused marks a transfer as user-paused, keeping partial data.
 func (s *Store) SetDownloadPaused(id int64) error {
 	_, err := s.db.Exec(`UPDATE downloads SET status = ?, error = '' WHERE id = ?`,
@@ -267,10 +305,16 @@ func (s *Store) QueueDownload(id int64) error {
 }
 
 // ResetInterrupted moves downloads left in flight by a previous process back
-// to the queue.
+// to the queue and marks interrupted Cloudreve uploads as failed.
 func (s *Store) ResetInterrupted() error {
-	_, err := s.db.Exec(`UPDATE downloads SET status = ? WHERE status IN (?, ?)`,
-		StatusQueued, StatusDownloading, StatusVerifying)
+	if _, err := s.db.Exec(`UPDATE downloads SET status = ? WHERE status IN (?, ?)`,
+		StatusQueued, StatusDownloading, StatusVerifying); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE downloads
+		SET upload_status = ?, upload_error = ?
+		WHERE upload_status = ?`,
+		UploadFailed, "程序退出，Cloudreve 上传中断", UploadUploading)
 	return err
 }
 
@@ -315,6 +359,34 @@ func (s *Store) LatestDoneForRule(repoID, ruleID int64) (string, error) {
 		return "", nil
 	}
 	return p, err
+}
+
+// LatestDoneDownloads returns the newest completed download per rule, which
+// is the set of latest version files retained for a repository.
+func (s *Store) LatestDoneDownloads(repoID int64) ([]Download, error) {
+	rows, err := s.db.Query(`SELECT `+downloadColumns+`
+		FROM downloads d LEFT JOIN repos r ON r.id = d.repo_id
+		WHERE d.repo_id = ? AND d.status = ?
+			AND d.rule_id IN (SELECT id FROM rules WHERE repo_id = ?)
+			AND d.id IN (
+				SELECT MAX(id) FROM downloads
+				WHERE repo_id = ? AND status = ?
+				GROUP BY rule_id
+			)
+		ORDER BY d.id`, repoID, StatusDone, repoID, repoID, StatusDone)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Download
+	for rows.Next() {
+		d, err := scanDownload(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // ActivePaths returns destination paths of in-flight downloads for a repo.

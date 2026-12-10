@@ -73,6 +73,11 @@ var schema = []string{
 		last_error TEXT NOT NULL DEFAULT '',
 		last_tag TEXT NOT NULL DEFAULT '',
 		last_published_at TEXT,
+		cloudreve_url TEXT NOT NULL DEFAULT '',
+		cloudreve_email TEXT NOT NULL DEFAULT '',
+		cloudreve_password TEXT NOT NULL DEFAULT '',
+		cloudreve_path TEXT NOT NULL DEFAULT '',
+		cloudreve_auto_upload INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL,
 		UNIQUE(owner, name)
 	)`,
@@ -99,6 +104,9 @@ var schema = []string{
 		bytes INTEGER NOT NULL DEFAULT 0,
 		error TEXT NOT NULL DEFAULT '',
 		attempts INTEGER NOT NULL DEFAULT 0,
+		upload_status TEXT NOT NULL DEFAULT '',
+		upload_error TEXT NOT NULL DEFAULT '',
+		uploaded_at TEXT,
 		created_at TEXT NOT NULL,
 		started_at TEXT,
 		finished_at TEXT
@@ -150,13 +158,44 @@ func Open(dir string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
-	// Additive migration for databases created before the channel column.
-	if _, err := db.Exec(`ALTER TABLE api_calls ADD COLUMN channel TEXT NOT NULL DEFAULT ''`); err != nil &&
-		!strings.Contains(err.Error(), "duplicate column") {
+	// Additive migrations for databases created by older versions.
+	if err := addColumn(db, "api_calls", "channel TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate api_calls.channel: %w", err)
 	}
+	for _, ddl := range []string{
+		"upload_status TEXT NOT NULL DEFAULT ''",
+		"upload_error TEXT NOT NULL DEFAULT ''",
+		"uploaded_at TEXT",
+	} {
+		if err := addColumn(db, "downloads", ddl); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate downloads.%s: %w", strings.Fields(ddl)[0], err)
+		}
+	}
+	for _, ddl := range []string{
+		"cloudreve_url TEXT NOT NULL DEFAULT ''",
+		"cloudreve_email TEXT NOT NULL DEFAULT ''",
+		"cloudreve_password TEXT NOT NULL DEFAULT ''",
+		"cloudreve_path TEXT NOT NULL DEFAULT ''",
+		"cloudreve_auto_upload INTEGER NOT NULL DEFAULT 0",
+	} {
+		if err := addColumn(db, "repos", ddl); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate repos.%s: %w", strings.Fields(ddl)[0], err)
+		}
+	}
 	return s, nil
+}
+
+// addColumn applies an additive column migration. The table and column names
+// are constants so the SQL string concatenation is safe.
+func addColumn(db *sql.DB, table, ddl string) error {
+	_, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + ddl)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	return nil
 }
 
 // Close closes the database.

@@ -154,8 +154,30 @@ func TestRepoAndRuleLifecycle(t *testing.T) {
 		t.Fatalf("rule counts = %v err=%v", counts, err)
 	}
 
+	cr := CloudreveConfig{
+		URL: "https://pan.example.com/", Email: "  user@example.com  ",
+		Password: "secret", Path: "cloudreve://my/releases/listen/", AutoUpload: true,
+	}
 	if err := st.SetRepoOptions(id, false, false); err != nil {
 		t.Fatal(err)
+	}
+	if err := st.SetRepoCloudreve(id, cr); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRepoCloudreve(id, CloudreveConfig{AutoUpload: true}); err == nil {
+		t.Error("expected missing Cloudreve URL validation error")
+	}
+	if err := st.SetRepoCloudreve(id, CloudreveConfig{
+		URL: "https://pan.example.com", Email: "user@example.com",
+		Password: "secret", AutoUpload: true,
+	}); err == nil {
+		t.Error("expected missing Cloudreve path validation error")
+	}
+	if _, err := NormalizeCloudrevePath("cloudreve://other/foo"); err == nil {
+		t.Error("expected non-my Cloudreve path error")
+	}
+	if _, err := NormalizeCloudrevePath("a/../b"); err == nil {
+		t.Error("expected traversing Cloudreve path error")
 	}
 	published := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := st.SetRepoCheckResult(id, "v1.0.0", &published, "ok", "", time.Now()); err != nil {
@@ -167,6 +189,11 @@ func TestRepoAndRuleLifecycle(t *testing.T) {
 	}
 	if repo.Enabled || repo.AutoDownload || repo.LastTag != "v1.0.0" || repo.LastPublishedAt == nil {
 		t.Fatalf("repo after update = %+v", repo)
+	}
+	if repo.Cloudreve.URL != "https://pan.example.com" || repo.Cloudreve.Email != "user@example.com" ||
+		repo.Cloudreve.Password != "secret" || repo.Cloudreve.Path != "releases/listen" ||
+		!repo.Cloudreve.AutoUpload {
+		t.Fatalf("repo Cloudreve config = %+v", repo.Cloudreve)
 	}
 
 	d := &Download{RepoID: id, RuleID: ruleID, Tag: "v1.0.0", AssetID: 1, AssetName: "orca-windows-setup.exe",

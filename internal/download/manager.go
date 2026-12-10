@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"releases-listen/internal/cloudreve"
 	"releases-listen/internal/github"
 	"releases-listen/internal/store"
 )
@@ -88,8 +89,10 @@ type Manager struct {
 	progress  map[int64]int64
 	speeds    map[int64]int64
 	speedPrev map[int64]speedSample
+	uploading map[int64]bool
 
 	wg         sync.WaitGroup
+	uploadWG   sync.WaitGroup
 	retryDelay time.Duration
 
 	retention sync.Map // repoID -> *sync.Mutex
@@ -113,6 +116,7 @@ func New(st *store.Store, opts ...Option) *Manager {
 		progress:   map[int64]int64{},
 		speeds:     map[int64]int64{},
 		speedPrev:  map[int64]speedSample{},
+		uploading:  map[int64]bool{},
 		limit:      store.DefaultConcurrency,
 		retryDelay: defaultRetryDelay,
 		probeCache: map[string]probeCacheEntry{},
@@ -151,13 +155,14 @@ func (m *Manager) Start(limit int) error {
 	return nil
 }
 
-// Stop cancels in-flight transfers and waits for workers.
+// Stop cancels in-flight transfers and waits for workers and uploads.
 func (m *Manager) Stop() {
-	m.cancel()
 	m.mu.Lock()
+	m.cancel()
 	m.cond.Broadcast()
 	m.mu.Unlock()
 	m.wg.Wait()
+	m.uploadWG.Wait()
 }
 
 // SetLimit changes the number of concurrently processed downloads.
@@ -513,9 +518,162 @@ func (m *Manager) process(ctx context.Context, id int64) {
 		m.log.Warn("mark download done", "id", id, "err", err)
 	}
 	m.log.Info("downloaded", "id", id, "asset", dl.AssetName, "path", dl.Path, "bytes", size)
+	m.uploadToCloudreve(ctx, dl)
 	if err := m.cleanup(dl); err != nil {
 		m.log.Warn("retention cleanup", "repo", dl.Label(), "err", err)
 	}
+}
+
+// uploadToCloudreve sends a freshly completed file to the repository's
+// Cloudreve target when auto upload is enabled. Upload failures never change
+// the download status.
+func (m *Manager) uploadToCloudreve(ctx context.Context, dl store.Download) {
+	if ctx.Err() != nil {
+		return
+	}
+	repo, err := m.st.Repo(dl.RepoID)
+	if err != nil {
+		m.log.Warn("read repository for Cloudreve upload", "id", dl.ID, "err", err)
+		return
+	}
+	if !repo.Cloudreve.AutoUpload {
+		return
+	}
+	if !m.beginUploadTask(dl.ID, false) {
+		return
+	}
+	defer m.endUploadTask(dl.ID)
+	if err := m.st.BeginUpload(dl.ID); err != nil {
+		m.log.Warn("mark Cloudreve upload started", "id", dl.ID, "err", err)
+	}
+	m.sendCloudreve(ctx, dl, repo.Cloudreve)
+}
+
+// RetryUpload starts a manual Cloudreve upload for a completed download. The
+// transfer runs in the background so the HTTP request returns immediately.
+func (m *Manager) RetryUpload(id int64) error {
+	dl, err := m.st.Download(id)
+	if err != nil {
+		return errors.New("下载记录不存在")
+	}
+	if dl.Status != store.StatusDone {
+		return errors.New("只能上传已完成的下载")
+	}
+	if _, err := os.Stat(dl.Path); err != nil {
+		return fmt.Errorf("本地文件不存在: %w", err)
+	}
+	repo, err := m.st.Repo(dl.RepoID)
+	if err != nil {
+		return errors.New("仓库不存在")
+	}
+	cr := repo.Cloudreve
+	cr.AutoUpload = true
+	cr, err = store.NormalizeCloudreveConfig(cr)
+	if err != nil {
+		return fmt.Errorf("该仓库的 Cloudreve 上传配置不完整: %w", err)
+	}
+	if !m.beginUploadTask(id, true) {
+		return errors.New("该文件正在上传")
+	}
+	if err := m.st.BeginUpload(id); err != nil {
+		m.endUploadTask(id)
+		m.uploadWG.Done()
+		return err
+	}
+	m.log.Info("manual Cloudreve upload started", "id", id, "asset", dl.AssetName, "path", cr.Path)
+	go func() {
+		defer m.uploadWG.Done()
+		defer m.endUploadTask(id)
+		m.sendCloudreve(m.ctx, dl, cr)
+	}()
+	return nil
+}
+
+// SyncRepoUpload starts uploads for the newest completed download of every
+// rule in a repository. It returns how many transfers were started.
+func (m *Manager) SyncRepoUpload(repoID int64) (int, error) {
+	repo, err := m.st.Repo(repoID)
+	if err != nil {
+		return 0, errors.New("仓库不存在")
+	}
+	cr := repo.Cloudreve
+	cr.AutoUpload = true
+	cr, err = store.NormalizeCloudreveConfig(cr)
+	if err != nil {
+		return 0, fmt.Errorf("该仓库的 Cloudreve 上传配置不完整: %w", err)
+	}
+	list, err := m.st.LatestDoneDownloads(repoID)
+	if err != nil {
+		return 0, err
+	}
+	started, busy := 0, 0
+	for _, dl := range list {
+		if _, err := os.Stat(dl.Path); err != nil {
+			continue
+		}
+		if !m.beginUploadTask(dl.ID, true) {
+			busy++
+			continue
+		}
+		if err := m.st.BeginUpload(dl.ID); err != nil {
+			m.endUploadTask(dl.ID)
+			m.uploadWG.Done()
+			continue
+		}
+		started++
+		m.log.Info("sync Cloudreve upload started", "id", dl.ID, "asset", dl.AssetName, "path", cr.Path)
+		go func(dl store.Download) {
+			defer m.uploadWG.Done()
+			defer m.endUploadTask(dl.ID)
+			m.sendCloudreve(m.ctx, dl, cr)
+		}(dl)
+	}
+	if started > 0 {
+		return started, nil
+	}
+	if busy > 0 {
+		return 0, errors.New("最新版本文件正在上传")
+	}
+	return 0, errors.New("没有可上传的最新版本文件")
+}
+
+// beginUploadTask reserves the upload slot for one download. Manual uploads
+// also register on uploadWG so Stop waits for them.
+func (m *Manager) beginUploadTask(id int64, tracked bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx.Err() != nil || m.uploading[id] {
+		return false
+	}
+	m.uploading[id] = true
+	if tracked {
+		m.uploadWG.Add(1)
+	}
+	return true
+}
+
+func (m *Manager) endUploadTask(id int64) {
+	m.mu.Lock()
+	delete(m.uploading, id)
+	m.mu.Unlock()
+}
+
+func (m *Manager) sendCloudreve(ctx context.Context, dl store.Download, cr store.CloudreveConfig) {
+	client := cloudreve.New(cloudreve.Config{
+		BaseURL:  cr.URL,
+		Email:    cr.Email,
+		Password: cr.Password,
+		Path:     cr.Path,
+	})
+	if err := client.Upload(ctx, dl.Path, filepath.Base(dl.Path)); err != nil {
+		m.log.Warn("Cloudreve upload failed", "id", dl.ID, "asset", dl.AssetName, "err", err)
+		_ = m.st.FailUpload(dl.ID, err.Error())
+		return
+	}
+	if err := m.st.FinishUpload(dl.ID); err != nil {
+		m.log.Warn("mark Cloudreve upload done", "id", dl.ID, "err", err)
+	}
+	m.log.Info("uploaded to Cloudreve", "id", dl.ID, "asset", dl.AssetName, "path", cr.Path)
 }
 
 func (m *Manager) requeueOrPause(ctx context.Context, id int64) {

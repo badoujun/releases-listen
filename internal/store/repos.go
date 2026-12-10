@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+// CloudreveConfig is one repository's independent Cloudreve upload target.
+type CloudreveConfig struct {
+	URL        string
+	Email      string
+	Password   string
+	Path       string // directory relative to cloudreve://my
+	AutoUpload bool
+}
+
 // Repo is a watched GitHub repository.
 type Repo struct {
 	ID              int64
@@ -18,6 +27,7 @@ type Repo struct {
 	Name            string
 	Enabled         bool
 	AutoDownload    bool
+	Cloudreve       CloudreveConfig
 	LastCheckedAt   *time.Time
 	LastCheckStatus string // "", "ok", "waiting", "error"
 	LastError       string
@@ -36,6 +46,7 @@ type Rule struct {
 }
 
 const repoColumns = `id, owner, name, enabled, auto_download,
+	cloudreve_url, cloudreve_email, cloudreve_password, cloudreve_path, cloudreve_auto_upload,
 	last_checked_at, last_check_status, last_error, last_tag, last_published_at, created_at`
 
 type scanner interface {
@@ -44,17 +55,19 @@ type scanner interface {
 
 func scanRepo(sc scanner) (Repo, error) {
 	var (
-		r                      Repo
-		enabled, auto          int
-		lastChecked, published sql.NullString
-		created                string
+		r                        Repo
+		enabled, auto, cloudreve int
+		lastChecked, published   sql.NullString
+		created                  string
 	)
 	if err := sc.Scan(&r.ID, &r.Owner, &r.Name, &enabled, &auto,
+		&r.Cloudreve.URL, &r.Cloudreve.Email, &r.Cloudreve.Password, &r.Cloudreve.Path, &cloudreve,
 		&lastChecked, &r.LastCheckStatus, &r.LastError, &r.LastTag, &published, &created); err != nil {
 		return Repo{}, err
 	}
 	r.Enabled = enabled != 0
 	r.AutoDownload = auto != 0
+	r.Cloudreve.AutoUpload = cloudreve != 0
 	r.LastCheckedAt = parseTime(lastChecked)
 	r.LastPublishedAt = parseTime(published)
 	if t, err := time.Parse(timeLayout, created); err == nil {
@@ -141,11 +154,83 @@ func (s *Store) Repo(id int64) (Repo, error) {
 	return scanRepo(s.db.QueryRow(`SELECT `+repoColumns+` FROM repos WHERE id = ?`, id))
 }
 
-// SetRepoOptions toggles enabled and auto-download flags.
+// SetRepoOptions toggles the repository check and auto-download flags.
 func (s *Store) SetRepoOptions(id int64, enabled, autoDownload bool) error {
 	_, err := s.db.Exec(`UPDATE repos SET enabled = ?, auto_download = ? WHERE id = ?`,
 		boolInt(enabled), boolInt(autoDownload), id)
 	return err
+}
+
+// SetRepoCloudreve saves one repository's independent Cloudreve target.
+func (s *Store) SetRepoCloudreve(id int64, cr CloudreveConfig) error {
+	cr, err := NormalizeCloudreveConfig(cr)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE repos
+		SET cloudreve_url = ?, cloudreve_email = ?, cloudreve_password = ?,
+			cloudreve_path = ?, cloudreve_auto_upload = ?
+		WHERE id = ?`,
+		cr.URL, cr.Email, cr.Password, cr.Path, boolInt(cr.AutoUpload), id)
+	return err
+}
+
+// NormalizeCloudreveConfig trims and validates one repository's Cloudreve
+// configuration. URL, credentials and path are only required when auto upload
+// is enabled.
+func NormalizeCloudreveConfig(cr CloudreveConfig) (CloudreveConfig, error) {
+	cr.URL = strings.TrimRight(strings.TrimSpace(cr.URL), "/")
+	cr.Email = strings.TrimSpace(cr.Email)
+	path, err := NormalizeCloudrevePath(cr.Path)
+	if err != nil {
+		return cr, err
+	}
+	cr.Path = path
+	if cr.URL != "" {
+		u, err := url.Parse(cr.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return cr, errors.New("Cloudreve 地址必须是 http(s) URL")
+		}
+	}
+	if cr.AutoUpload {
+		if cr.URL == "" {
+			return cr, errors.New("启用 Cloudreve 自动上传时必须填写地址")
+		}
+		if cr.Email == "" || cr.Password == "" {
+			return cr, errors.New("启用 Cloudreve 自动上传时必须填写账号和密码")
+		}
+		if cr.Path == "" {
+			return cr, errors.New("启用 Cloudreve 自动上传时必须填写目标目录")
+		}
+	}
+	return cr, nil
+}
+
+// NormalizeCloudrevePath validates a Cloudreve target directory and reduces
+// it to a slash-free relative form ("a/b"). A full cloudreve://my/... URI is
+// accepted as input.
+func NormalizeCloudrevePath(p string) (string, error) {
+	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	switch {
+	case p == "":
+		return "", nil
+	case p == "cloudreve://my", p == "cloudreve://my/":
+		return "", nil
+	case strings.HasPrefix(p, "cloudreve://my/"):
+		p = strings.TrimPrefix(p, "cloudreve://my/")
+	case strings.HasPrefix(p, "cloudreve://"):
+		return "", errors.New("Cloudreve 目标目录仅支持 cloudreve://my 下的路径")
+	}
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return "", nil
+	}
+	for _, segment := range strings.Split(p, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", errors.New("Cloudreve 目标目录包含无效路径")
+		}
+	}
+	return p, nil
 }
 
 // SetRepoCheckError records a failed check without touching the last good tag.

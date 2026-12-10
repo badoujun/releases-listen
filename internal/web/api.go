@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -26,6 +27,22 @@ type releaseResponse struct {
 	Tag       string             `json:"tag"`
 	Published string             `json:"published"`
 	Assets    []releaseAssetView `json:"assets"`
+}
+
+func (s *Server) apiSyncUpload(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的仓库 ID")
+		return
+	}
+	queued, err := s.mgr.SyncRepoUpload(id)
+	if err != nil {
+		apiError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "queued": queued, "message": fmt.Sprintf("已开始上传 %d 个最新版本文件", queued),
+	})
 }
 
 func (s *Server) apiCheck(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +168,19 @@ func (s *Server) apiPauseDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已暂停，已下载部分保留"})
+}
+
+func (s *Server) apiRetryUpload(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的下载 ID")
+		return
+	}
+	if err := s.mgr.RetryUpload(id); err != nil {
+		apiError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已开始上传到 Cloudreve"})
 }
 
 func (s *Server) apiDeleteDownload(w http.ResponseWriter, r *http.Request) {

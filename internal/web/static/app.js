@@ -287,6 +287,36 @@
       return;
     }
 
+    const upload = event.target.closest('[data-upload]');
+    if (upload) {
+      upload.disabled = true;
+      api('POST', `/api/downloads/${upload.dataset.upload}/upload`)
+        .then((res) => {
+          toast(res.message || '已开始上传');
+          setTimeout(() => location.reload(), 700);
+        })
+        .catch((err) => {
+          toast(err.message, true);
+          upload.disabled = false;
+        });
+      return;
+    }
+
+    const syncUpload = event.target.closest('[data-sync-upload]');
+    if (syncUpload) {
+      syncUpload.disabled = true;
+      api('POST', `/api/repos/${syncUpload.dataset.syncUpload}/upload`)
+        .then((res) => {
+          toast(res.message || '已开始上传');
+          setTimeout(() => location.reload(), 800);
+        })
+        .catch((err) => {
+          toast(err.message, true);
+          syncUpload.disabled = false;
+        });
+      return;
+    }
+
     const load = event.target.closest('#load-release');
     if (load) {
       loadRelease(load);
@@ -347,8 +377,11 @@
       try {
         const data = await api('GET', '/api/downloads/active');
         const byID = new Map(data.downloads.map((d) => [Number(d.id), d]));
+        let uploadPending = false;
         for (const row of rows) {
           const id = Number(row.dataset.download);
+          const uploadBadge = row.querySelector(`[data-upload-badge="${id}"]`);
+          if (uploadBadge && uploadBadge.textContent === '上传中') uploadPending = true;
           const live = byID.get(id);
           const badge = row.querySelector(`[data-status="${id}"]`);
           if (!live) {
@@ -368,6 +401,10 @@
       } catch (_) { /* retry next tick */ }
       if (reload) {
         setTimeout(() => location.reload(), 700);
+        return;
+      }
+      if (uploadPending) {
+        setTimeout(() => location.reload(), 4000);
         return;
       }
       setTimeout(poll, 1500);

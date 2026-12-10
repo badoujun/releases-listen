@@ -276,6 +276,26 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	redirectMsg(w, r, fmt.Sprintf("/repos/%d", id), "msg", "仓库设置已保存")
 }
 
+func (s *Server) updateRepoCloudreve(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "无效的仓库 ID", http.StatusBadRequest)
+		return
+	}
+	cr := store.CloudreveConfig{
+		URL:        r.FormValue("cloudreve_url"),
+		Email:      r.FormValue("cloudreve_email"),
+		Password:   r.FormValue("cloudreve_password"),
+		Path:       r.FormValue("cloudreve_path"),
+		AutoUpload: r.FormValue("cloudreve_auto_upload") != "",
+	}
+	if err := s.st.SetRepoCloudreve(id, cr); err != nil {
+		redirectMsg(w, r, fmt.Sprintf("/repos/%d", id), "err", err.Error())
+		return
+	}
+	redirectMsg(w, r, fmt.Sprintf("/repos/%d", id), "msg", "Cloudreve 上传设置已保存")
+}
+
 func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -697,5 +698,345 @@ func TestStaleSegmentStateIsDiscarded(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s should be gone: %v", p, err)
 		}
+	}
+}
+
+func TestManagerUploadsCompletedDownloadToCloudreve(t *testing.T) {
+	st := testStore(t)
+	repoID, ruleID := seedRepo(t, st)
+	dir := t.TempDir()
+
+	data := bytes.Repeat([]byte("cloudreve-upload-"), 200)
+	assetSrv, _ := assetServer(t, data)
+
+	var (
+		mu       sync.Mutex
+		uploaded []byte
+		remote   string
+	)
+	cloudMux := http.NewServeMux()
+	cloudMux.HandleFunc("/api/v4/session/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"token": map[string]any{
+				"access_token":   "tok",
+				"access_expires": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+			}},
+		})
+	})
+	cloudMux.HandleFunc("/api/v4/file/create", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	cloudMux.HandleFunc("/api/v4/file/upload", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"session_id":     "sess",
+				"chunk_size":     0,
+				"storage_policy": map[string]any{"type": "local", "relay": true},
+			},
+		})
+	})
+	cloudMux.HandleFunc("/api/v4/file/upload/sess/0", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		uploaded = body
+		remote = r.Header.Get("X-Remote")
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	cloudSrv := httptest.NewServer(cloudMux)
+	defer cloudSrv.Close()
+
+	if err := st.SaveSettings(store.Settings{
+		Interval:    time.Hour,
+		APIBase:     store.DefaultAPIBase,
+		DownloadDir: dir,
+		Concurrency: 2,
+		Threads:     1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRepoCloudreve(repoID, store.CloudreveConfig{
+		URL: cloudSrv.URL, Email: "user@example.com", Password: "secret",
+		Path: "releases", AutoUpload: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(dir, "acme__tool", "tool-1.0.0-setup.exe")
+	id, err := st.CreateDownload(&store.Download{
+		RepoID: repoID, RuleID: ruleID, Tag: "v1.0.0", AssetID: 9,
+		AssetName: "tool-1.0.0-setup.exe", Size: int64(len(data)),
+		Digest: digestOf(data), URL: assetSrv.URL + "/asset", Path: dest, Status: store.StatusQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newTestManager(t, st)
+	mgr.WaitIdle()
+
+	row, err := st.Download(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != store.StatusDone || row.UploadStatus != store.UploadUploaded {
+		t.Fatalf("download status=%s upload=%s (%s)", row.Status, row.UploadStatus, row.UploadError)
+	}
+	if row.UploadedAt == nil {
+		t.Error("uploaded_at is nil")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !bytes.Equal(uploaded, data) {
+		t.Errorf("uploaded %d bytes, want %d", len(uploaded), len(data))
+	}
+	if remote != "" {
+		t.Errorf("unexpected remote header %q", remote)
+	}
+}
+
+func TestManagerRetriesFailedCloudreveUpload(t *testing.T) {
+	st := testStore(t)
+	repoID, ruleID := seedRepo(t, st)
+	dir := t.TempDir()
+	if err := st.SaveSettings(store.Settings{
+		Interval: time.Hour, APIBase: store.DefaultAPIBase,
+		DownloadDir: dir, Concurrency: 1, Threads: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	data := []byte("retry-upload-payload")
+	var uploaded []byte
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v4/session/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"token": map[string]any{
+				"access_token":   "tok",
+				"access_expires": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+			}},
+		})
+	})
+	mux.HandleFunc("/api/v4/file/create", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	mux.HandleFunc("/api/v4/file/upload", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"session_id":     "sess",
+				"chunk_size":     0,
+				"storage_policy": map[string]any{"type": "local", "relay": true},
+			},
+		})
+	})
+	mux.HandleFunc("/api/v4/file/upload/sess/0", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		uploaded = body
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if err := st.SetRepoCloudreve(repoID, store.CloudreveConfig{
+		URL: srv.URL, Email: "user@example.com", Password: "secret",
+		Path: "releases", AutoUpload: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(dir, "acme__tool", "tool-1.0.0-setup.exe")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.CreateDownload(&store.Download{
+		RepoID: repoID, RuleID: ruleID, Tag: "v1.0.0", AssetID: 3,
+		AssetName: "tool-1.0.0-setup.exe", Size: int64(len(data)),
+		URL: "http://example.invalid/asset", Path: dest, Status: store.StatusDone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FailUpload(id, "previous failure"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newTestManager(t, st)
+	if err := mgr.RetryUpload(id); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err := st.Download(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.UploadStatus == store.UploadUploaded {
+			mu.Lock()
+			got := append([]byte(nil), uploaded...)
+			mu.Unlock()
+			if !bytes.Equal(got, data) {
+				t.Fatalf("uploaded = %q", got)
+			}
+			return
+		}
+		if row.UploadStatus == store.UploadFailed {
+			t.Fatalf("retry failed: %s", row.UploadError)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("upload did not finish")
+}
+
+func TestManagerSyncsLatestDownloadPerRule(t *testing.T) {
+	st := testStore(t)
+	repoID, winRule := seedRepo(t, st)
+	linuxRule, err := st.AddRule(repoID, "Linux", "linux", "tool-*.AppImage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := st.SaveSettings(store.Settings{
+		Interval: time.Hour, APIBase: store.DefaultAPIBase,
+		DownloadDir: dir, Concurrency: 2, Threads: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu      sync.Mutex
+		nextID  int
+		uploads = map[string][]byte{}
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v4/session/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"token": map[string]any{
+				"access_token":   "tok",
+				"access_expires": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+			}},
+		})
+	})
+	mux.HandleFunc("/api/v4/file/create", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	mux.HandleFunc("/api/v4/file/upload", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			URI string `json:"uri"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		nextID++
+		id := nextID
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"session_id":     "sess" + strconv.Itoa(id),
+				"chunk_size":     0,
+				"storage_policy": map[string]any{"type": "local", "relay": true},
+				"uri":            body.URI,
+			},
+		})
+	})
+	mux.HandleFunc("/api/v4/file/upload/", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		uploads[r.URL.Path] = body
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if err := st.SetRepoCloudreve(repoID, store.CloudreveConfig{
+		URL: srv.URL, Email: "user@example.com", Password: "secret",
+		Path: "releases", AutoUpload: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	add := func(ruleID int64, tag, name string, data []byte) int64 {
+		t.Helper()
+		p := filepath.Join(dir, "acme__tool", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id, err := st.CreateDownload(&store.Download{
+			RepoID: repoID, RuleID: ruleID, Tag: tag, AssetID: int64(len(name)),
+			AssetName: name, Size: int64(len(data)), URL: "http://example.invalid/asset",
+			Path: p, Status: store.StatusDone,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	oldWin := add(winRule, "v1.0.0", "tool-1.0.0-setup.exe", []byte("old windows"))
+	newWin := add(winRule, "v2.0.0", "tool-2.0.0-setup.exe", []byte("new windows"))
+	linux := add(linuxRule, "v2.0.0", "tool-2.0.0.AppImage", []byte("new linux"))
+
+	mgr := newTestManager(t, st)
+	queued, err := mgr.SyncRepoUpload(repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued != 2 {
+		t.Fatalf("queued = %d, want 2", queued)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		all := true
+		for _, id := range []int64{oldWin, newWin, linux} {
+			row, err := st.Download(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := store.UploadUploaded
+			if id == oldWin {
+				want = ""
+			}
+			if row.UploadStatus != want {
+				all = false
+			}
+			if row.UploadStatus == store.UploadFailed {
+				t.Fatalf("id %d upload failed: %s", id, row.UploadError)
+			}
+		}
+		if all {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var bodies []string
+	for _, body := range uploads {
+		bodies = append(bodies, string(body))
+	}
+	joined := strings.Join(bodies, "|")
+	if !strings.Contains(joined, "new windows") || !strings.Contains(joined, "new linux") {
+		t.Fatalf("uploaded = %q", joined)
+	}
+	if strings.Contains(joined, "old windows") {
+		t.Fatalf("old version was uploaded: %q", joined)
+	}
+	old, err := st.Download(oldWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.UploadStatus != "" {
+		t.Fatalf("old version upload status = %q", old.UploadStatus)
 	}
 }

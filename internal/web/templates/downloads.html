@@ -37,6 +37,12 @@
       <td>
         <span class="badge {{statusClass .Status}}" data-status="{{.ID}}">{{statusText .Status}}</span>
         {{if .Error}}<div class="sub err-text" title="{{.Error}}">{{trim .Error 50}}</div>{{end}}
+        {{if .UploadStatus}}
+          <div class="sub">
+            <span class="badge {{statusClass .UploadStatus}}" data-upload-badge="{{.ID}}">{{statusText .UploadStatus}}</span>
+            {{if .UploadError}}<span class="err-text" title="{{.UploadError}}">{{trim .UploadError 40}}</span>{{end}}
+          </div>
+        {{end}}
       </td>
       <td title="{{localTime .CreatedAt}}">{{timeAgo .CreatedAt}}</td>
       <td class="actions">
@@ -47,6 +53,7 @@
           <button class="btn small" data-start="{{.ID}}">{{if eq .Status "paused"}}继续{{else if eq .Status "failed"}}重试{{else}}下载{{end}}</button>
         {{end}}
         {{if eq .Status "done"}}<button class="btn small" data-reveal="{{.ID}}">打开目录</button>{{end}}
+        {{if eq .UploadStatus "upload_failed"}}<button class="btn small" data-upload="{{.ID}}">重试上传</button>{{end}}
         <button class="btn small danger" data-delete="{{.ID}}">删除</button>
       </td>
     </tr>

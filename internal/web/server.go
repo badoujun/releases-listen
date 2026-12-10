@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /repos", s.addRepo)
 	mux.HandleFunc("POST /repos/{id}/update", s.updateRepo)
+	mux.HandleFunc("POST /repos/{id}/cloudreve", s.updateRepoCloudreve)
 	mux.HandleFunc("POST /repos/{id}/delete", s.deleteRepo)
 	mux.HandleFunc("POST /repos/{id}/rules", s.addRule)
 	mux.HandleFunc("POST /rules/{id}/delete", s.deleteRule)
@@ -99,8 +100,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/rules", s.apiAddRule)
 	mux.HandleFunc("POST /api/rules/{id}/delete", s.apiDeleteRule)
 	mux.HandleFunc("POST /api/repos/{id}/check", s.apiCheck)
+	mux.HandleFunc("POST /api/repos/{id}/upload", s.apiSyncUpload)
 	mux.HandleFunc("POST /api/downloads/{id}/start", s.apiStartDownload)
 	mux.HandleFunc("POST /api/downloads/{id}/pause", s.apiPauseDownload)
+	mux.HandleFunc("POST /api/downloads/{id}/upload", s.apiRetryUpload)
 	mux.HandleFunc("POST /api/downloads/{id}/delete", s.apiDeleteDownload)
 	mux.HandleFunc("POST /api/downloads/{id}/reveal", s.apiReveal)
 	mux.HandleFunc("POST /api/test-connection", s.apiTestConnection)
@@ -230,6 +233,12 @@ func statusText(status string) string {
 		return "失败"
 	case "available":
 		return "待下载"
+	case "uploading":
+		return "上传中"
+	case "uploaded":
+		return "已上传"
+	case "upload_failed":
+		return "上传失败"
 	case "":
 		return "待检查"
 	}
@@ -238,13 +247,13 @@ func statusText(status string) string {
 
 func statusClass(status string) string {
 	switch status {
-	case "ok", "done":
+	case "ok", "done", "uploaded":
 		return "ok"
-	case "error", "failed":
+	case "error", "failed", "upload_failed":
 		return "bad"
 	case "waiting", "available", "paused":
 		return "warn"
-	case "downloading", "verifying", "busy":
+	case "downloading", "verifying", "busy", "uploading":
 		return "info"
 	default:
 		return "muted"
