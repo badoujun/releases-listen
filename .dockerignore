@@ -1,0 +1,8 @@
+.git
+.gitignore
+releases-listen
+data
+downloads
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,31 @@
+services:
+  releases-listen:
+    build:
+      context: .
+    image: releases-listen:latest
+    container_name: releases-listen
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      TZ: Asia/Shanghai
+      # 容器内进程的 UID/GID；与宿主机用户保持一致，挂载目录才不会出现权限问题。
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      # 需要走宿主机代理时取消注释（host.docker.internal 由 extra_hosts 解析）：
+      # HTTPS_PROXY: "http://host.docker.internal:7890"
+    volumes:
+      # SQLite、密码文件和默认下载目录都在 /data 下。
+      - ./data:/data
+      # 默认下载目录 $HOME/Downloads/releases-listen 单独挂出来，方便宿主机直接取包。
+      - ./downloads:/data/Downloads/releases-listen
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

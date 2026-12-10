@@ -124,6 +124,82 @@ glob 匹配完整文件名、区分大小写，`*` 不跨 `/`。每条规则必�
 - 程序退出时进行中的任务回到队列，下次启动自动续传；已暂停的任务保持暂停。
 - 失败任务不会自动反复重试；在下载记录页点“重试”重新入队（断点续传）。
 
+## Docker / Docker Compose
+
+本机直接运行：
+
+```bash
+docker compose up -d --build
+docker compose logs -f          # 首次启动会打印访问密码
+# 浏览器打开 http://127.0.0.1:8787
+```
+
+- `./data` 挂载到 `/data`（SQLite、`password.txt`），`./downloads` 挂载到默认下载目录
+  `/data/Downloads/releases-listen`，宿主机直接可见。
+- 容器内进程默认以 `PUID:PGID`（默认 `1000:1000`）运行；宿主机用户不是 1000 时，
+  在 `.env` 或环境里设置 `PUID`/`PGID`。
+- 需要在容器内使用宿主机代理时，取消 `docker-compose.yml` 里 `HTTPS_PROXY` 的注释。
+- 修改 `--listen` 或其他启动参数：编辑 `docker-compose.yml` 的 `command`。
+
+### 构建并推送到私有 Registry
+
+```bash
+docker build -t releases-listen:latest .
+docker tag releases-listen:latest 192.168.39.114:5000/releases-listen:latest
+docker tag releases-listen:latest 192.168.39.114:5000/releases-listen:0.1.0
+docker push 192.168.39.114:5000/releases-listen:latest
+docker push 192.168.39.114:5000/releases-listen:0.1.0
+```
+
+Registry 走 HTTP 时，推送端和运行端都要在 `/etc/docker/daemon.json` 加入对应地址并重启 Docker：
+
+```json
+{
+  "insecure-registries": ["192.168.39.114:5000"]
+}
+```
+
+### 服务器部署
+
+服务器上把数据目录固定到 `/root/releases-listen/data`，用下面的 `restart.sh` 拉取最新镜像并重建容器：
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE="192.168.39.114:5000/releases-listen:latest"
+NAME="releases-listen"
+DATA_DIR="/root/releases-listen/data"
+PORT="8787"
+
+mkdir -p "$DATA_DIR"
+docker pull "$IMAGE"
+
+docker stop -t 30 "$NAME" >/dev/null 2>&1 || true
+docker rm "$NAME" >/dev/null 2>&1 || true
+
+docker run -d \
+	--name "$NAME" \
+	--restart unless-stopped \
+	-p "${PORT}:8787" \
+	-e TZ=Asia/Shanghai \
+	-e PUID=1000 \
+	-e PGID=1000 \
+	-v "${DATA_DIR}:/data" \
+	"$IMAGE" \
+	serve --listen 0.0.0.0:8787 --data-dir /data
+```
+
+```bash
+install -Dm755 restart.sh /root/releases-listen/restart.sh
+/root/releases-listen/restart.sh
+```
+
+- 页面：`http://192.168.39.114:8787`；首次启动密码在日志和 `/root/releases-listen/data/password.txt`。
+- SQLite、密码文件、下载文件都落在 `/root/releases-listen/data`，其中下载目录为
+  `/root/releases-listen/data/Downloads/releases-listen`。
+- 升级只需重新推送镜像并再次执行 `restart.sh`，数据目录不受影响。
+
 ## 常驻运行（systemd user）
 
 ```bash
